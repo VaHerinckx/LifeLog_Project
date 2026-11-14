@@ -23,8 +23,9 @@ echo "  Started: $(date '+%Y-%m-%d %H:%M:%S')"
 echo "=================================================="
 echo ""
 
-# Run the processing script (quiet mode by default, override with --verbose or --debug)
-python src/process_exports.py --quiet "$@"
+# Run the processing script — asks for verbosity interactively unless a flag
+# is passed (e.g. ./run_lifelog.command --quiet)
+python src/process_exports.py "$@"
 
 echo ""
 echo "=================================================="

@@ -1178,6 +1178,11 @@ def create_daily_file(nutrilio_df, apple_df, hourly_df, sleep_times_df=None,
 
             daily_df = daily_df.merge(hourly_daily, on='date', how='left')
 
+        # Body weight is an average per day, not a total
+        if 'body_weight_kg' in hourly_df.columns:
+            weight_daily = hourly_df.groupby('date')['body_weight_kg'].mean().round(1).reset_index()
+            daily_df = daily_df.merge(weight_daily, on='date', how='left')
+
     # 4. Merge Garmin training history
     log.info(" Merging training history...")
     if training_daily_df is not None and len(training_daily_df) > 0:

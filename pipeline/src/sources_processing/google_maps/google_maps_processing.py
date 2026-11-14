@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Dict, List
 
-from src.utils.file_operations import clean_rename_move_file
+from src.utils.file_operations import clean_rename_move_file, check_file_exists
 from src.utils.web_operations import prompt_user_download_status
 from src.utils.utils_functions import enforce_snake_case
 from src.utils.geocoding_utils import (
@@ -286,10 +286,19 @@ def move_google_files():
     """
     log.info("📁 Moving Google Maps files...")
 
+    download_folder = "/Users/valen/Downloads"
+    # Google renamed the Timeline export from 'location-history.json' to 'Timeline.json'
+    # at some point — accept either so older instructions/exports still work.
+    candidate_names = ["Timeline.json", "location-history.json"]
+    file_name = next(
+        (name for name in candidate_names if check_file_exists(download_folder, name)),
+        candidate_names[0]
+    )
+
     success = clean_rename_move_file(
         export_folder="files/exports/google_exports",
-        download_folder="/Users/valen/Downloads",
-        file_name="location-history.json",
+        download_folder=download_folder,
+        file_name=file_name,
         new_file_name="location_history.json"
     )
 
@@ -403,8 +412,8 @@ def create_hourly_timezone_records(location_data: List[Dict]) -> List[Dict]:
         log.info(f"📍 Need to geocode {len(coordinates_to_geocode)} new locations (already have {len(geocoding_cache)} cached)")
 
         for idx, coordinates in enumerate(coordinates_to_geocode, 1):
-            if idx % 10 == 0:
-                log.info(f"Geocoded {idx}/{len(coordinates_to_geocode)} new locations...")
+            if idx % 5 == 0 or idx == len(coordinates_to_geocode):
+                log.normal(f"Geocoded {idx}/{len(coordinates_to_geocode)} new locations...")
 
             lat, lon = parse_coordinates(coordinates)
             if lat != 0.0 or lon != 0.0:
@@ -615,8 +624,8 @@ def create_minute_location_records(location_data: List[Dict]) -> List[Dict]:
         log.info(f"📍 Need to geocode {len(coordinates_to_geocode)} new locations (already have {len(geocoding_cache)} cached)")
 
         for idx, coordinates in enumerate(coordinates_to_geocode, 1):
-            if idx % 10 == 0 or idx == len(coordinates_to_geocode):
-                log.info(f"Geocoding {idx}/{len(coordinates_to_geocode)} locations...")
+            if idx % 5 == 0 or idx == len(coordinates_to_geocode):
+                log.normal(f"Geocoding {idx}/{len(coordinates_to_geocode)} locations...")
 
             lat, lon = parse_coordinates(coordinates)
             if lat != 0.0 or lon != 0.0:

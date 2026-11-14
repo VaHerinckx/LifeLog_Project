@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import axios from 'axios';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import rateLimit from 'express-rate-limit';
@@ -11,6 +14,26 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+
+// Gzip every compressible response — the pipe-delimited CSVs shrink ~7-10x,
+// which matters most for the large music/health files.
+app.use(compression());
+
+// Disk-backed cache for Drive downloads, so repeat requests within the TTL
+// don't re-download the whole file from Google Drive. Disk (not memory):
+// the full corpus is ~90MB and the Render instance is small.
+const DRIVE_CACHE_DIR = path.join(os.tmpdir(), 'lifelog-drive-cache');
+const DRIVE_CACHE_TTL_MS = Number(process.env.DRIVE_CACHE_TTL_MS) || 15 * 60 * 1000;
+fs.mkdirSync(DRIVE_CACHE_DIR, { recursive: true });
+
+// Drive file IDs are URL-safe base64-ish; anything else is rejected before
+// it can touch the filesystem path below.
+const DRIVE_FILE_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
+const driveCachePath = (fileId) => path.join(DRIVE_CACHE_DIR, `${fileId}.csv`);
+
+// De-duplicates concurrent downloads of the same file.
+const driveDownloadsInflight = new Map();
 
 // Authenticated Drive client, used once GOOGLE_SERVICE_ACCOUNT_KEY_BASE64 is set
 // (service account JSON key, base64-encoded to survive env var UIs safely).
@@ -130,36 +153,35 @@ app.get('/api/user-info', (req, res) => {
     return res.json({ role: 'admin', allowedPages: null });
 });
 
-// API endpoint for Google Drive files
-app.get('/api/google-drive/:fileId', async (req, res) => {
-    const fileId = req.params.fileId;
-
-    // Only log in development
-    if (process.env.NODE_ENV !== 'production') {
-        console.log(`Fetching Google Drive file: ${fileId}`);
-    }
-
-    // Preferred path: authenticated fetch via the service account. Only works
-    // once this specific file has been re-shared with the service account's email.
-    if (driveClient) {
-        try {
-            const driveRes = await driveClient.files.get(
-                { fileId, alt: 'media' },
-                { responseType: 'stream', timeout: 60000 }
-            );
-            res.setHeader('Content-Type', 'text/plain');
-            driveRes.data.on('error', (err) => {
-                console.error(`Drive stream error for ${fileId}:`, err.message);
-                res.destroy();
-            });
-            return driveRes.data.pipe(res);
-        } catch (error) {
-            console.error(`Authenticated Drive fetch failed for ${fileId}, falling back to public URL:`, error.message);
-            // fall through to legacy public fetch below
-        }
-    }
+// Downloads a Drive file to the cache dir (atomic tmp-file + rename).
+// Prefers the authenticated service-account stream; falls back to the
+// legacy public uc?export=download URL for files not yet re-shared.
+async function downloadDriveFileToCache(fileId) {
+    const cachePath = driveCachePath(fileId);
+    const tmpPath = `${cachePath}.tmp-${process.pid}-${Date.now()}`;
 
     try {
+        if (driveClient) {
+            try {
+                const driveRes = await driveClient.files.get(
+                    { fileId, alt: 'media' },
+                    { responseType: 'stream', timeout: 60000 }
+                );
+                await new Promise((resolve, reject) => {
+                    const out = fs.createWriteStream(tmpPath);
+                    driveRes.data.on('error', reject);
+                    out.on('error', reject);
+                    out.on('finish', resolve);
+                    driveRes.data.pipe(out);
+                });
+                await fs.promises.rename(tmpPath, cachePath);
+                return cachePath;
+            } catch (error) {
+                console.error(`Authenticated Drive fetch failed for ${fileId}, falling back to public URL:`, error.message);
+                // fall through to legacy public fetch below
+            }
+        }
+
         const response = await axios({
             url: `https://drive.google.com/uc?export=download&id=${fileId}`,
             method: 'GET',
@@ -168,13 +190,59 @@ app.get('/api/google-drive/:fileId', async (req, res) => {
             maxContentLength: 100 * 1024 * 1024, // 100MB max
             maxBodyLength: 100 * 1024 * 1024 // 100MB max
         });
+        await fs.promises.writeFile(tmpPath, response.data);
+        await fs.promises.rename(tmpPath, cachePath);
+        return cachePath;
+    } finally {
+        fs.promises.unlink(tmpPath).catch(() => {});
+    }
+}
 
-        if (process.env.NODE_ENV !== 'production') {
-            console.log(`Successfully fetched file ${fileId}, size: ${response.data.length} characters`);
+// API endpoint for Google Drive files
+app.get('/api/google-drive/:fileId', async (req, res) => {
+    const fileId = req.params.fileId;
+
+    if (!DRIVE_FILE_ID_RE.test(fileId)) {
+        return res.status(400).send('Invalid file id');
+    }
+
+    const cachePath = driveCachePath(fileId);
+
+    const sendCached = () =>
+        res.sendFile(cachePath, {
+            // sendFile sets ETag/Last-Modified and answers If-None-Match with
+            // 304 by itself; clients cache but revalidate on each request.
+            headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': 'public, max-age=0, must-revalidate',
+            },
+        });
+
+    const cacheStat = await fs.promises.stat(cachePath).catch(() => null);
+    if (cacheStat && Date.now() - cacheStat.mtimeMs < DRIVE_CACHE_TTL_MS) {
+        return sendCached();
+    }
+
+    if (process.env.NODE_ENV !== 'production') {
+        console.log(`Fetching Google Drive file: ${fileId}`);
+    }
+
+    try {
+        let download = driveDownloadsInflight.get(fileId);
+        if (!download) {
+            download = downloadDriveFileToCache(fileId).finally(() =>
+                driveDownloadsInflight.delete(fileId)
+            );
+            driveDownloadsInflight.set(fileId, download);
         }
-        res.send(response.data);
+        await download;
+        return sendCached();
     } catch (error) {
         console.error(`Error fetching file:`, error.message);
+        // Serve a stale cached copy rather than failing outright.
+        if (cacheStat) {
+            return sendCached();
+        }
         if (error.code === 'ECONNABORTED') {
             res.status(504).send('Request timeout - file too large or connection slow');
         } else if (error.response) {

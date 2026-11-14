@@ -126,7 +126,7 @@ const FilteringPanel = ({
       if (!React.isValidElement(child)) return;
 
       // Extract props from Filter child to build config
-      const { type, label, icon, placeholder, searchPlaceholder, searchable, allLabel, defaultValue, delimiter, matchMode, sortType, selectionMode, childField, fieldMap, ...rest } = child.props;
+      const { type, label, icon, placeholder, searchPlaceholder, searchable, allLabel, defaultValue, initialValue, delimiter, matchMode, sortType, selectionMode, childField, fieldMap, ...rest } = child.props;
 
       // Generate a key from the field or label
       const key = rest.field || label?.toLowerCase().replace(/\s+/g, '_') || `filter_${configs.length}`;
@@ -147,6 +147,7 @@ const FilteringPanel = ({
         optionsSource: rest.field,
         dataSources: rest.dataSources,
         options: rest.options,
+        initialValue: initialValue || null,
         delimiter: delimiter || null,
         matchMode: matchMode || 'exact',
         sortType: sortType || 'alpha',
@@ -315,8 +316,7 @@ const FilteringPanel = ({
 
     filterConfigs.forEach(config => {
       if (config.type === 'multiselect') {
-        // For multiselect, always start with empty array
-        initialState[config.key] = [];
+        initialState[config.key] = config.initialValue || [];
       } else if (config.type === 'hierarchical') {
         // For hierarchical, single-select starts with null, multi-select with empty array
         initialState[config.key] = config.selectionMode === 'single' ? null : [];

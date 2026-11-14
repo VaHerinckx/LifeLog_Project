@@ -30,8 +30,8 @@ def download_trakt_data():
     log.info(" 1. Click 'Export your data'")
     log.info(" 2. Wait for the export to be prepared")
     log.info(" 3. Download the ZIP file when ready")
-    log.info(" 4. The file will be named like 'YYYY-MM-DDTHH-MM-SSZ-entinval.zip'")
-    log.info(" 5. The ZIP will contain multiple history-X.json files in the watched folder")
+    log.info(" 4. The file will be named like 'trakt-export-entinval.zip'")
+    log.info(" 5. The ZIP will contain multiple watched-history-X.json files at its root")
     
     response = prompt_user_download_status("Trakt")
     return response
@@ -47,8 +47,8 @@ def move_trakt_files():
 
     downloads_path = "/Users/valen/Downloads"
 
-    # Find the timestamped entinval zip file
-    zip_pattern = os.path.join(downloads_path, "*entinval.zip")
+    # Find the timestamped entinval zip file (Chrome may append " (1)" etc. on re-download)
+    zip_pattern = os.path.join(downloads_path, "*entinval*.zip")
     zip_files = glob.glob(zip_pattern)
 
     if not zip_files:
@@ -71,28 +71,24 @@ def move_trakt_files():
         with zipfile.ZipFile(zip_file_path, 'r') as zip_ref:
             zip_ref.extractall(temp_extract_path)
 
-        # Look for all history*.json files in the entinval/watched subfolder
-        watched_folder = os.path.join(temp_extract_path, "entinval", "watched")
-
-        if not os.path.exists(watched_folder):
-            log.error("entinval/watched subfolder not found")
-            shutil.rmtree(temp_extract_path, ignore_errors=True)
-            return False
-
-        # Find all history files (history.json, history-1.json, history-2.json, etc.)
-        history_files = glob.glob(os.path.join(watched_folder, "history*.json"))
+        # Trakt's export puts all files flat at the ZIP root (no per-user subfolder)
+        # Find all history files (watched-history-1.json, watched-history-2.json, etc.)
+        history_files = glob.glob(os.path.join(temp_extract_path, "*history*.json"))
 
         if not history_files:
-            log.error("No history files found in entinval/watched subfolder")
+            log.error("No history files found in the export")
             shutil.rmtree(temp_extract_path, ignore_errors=True)
             return False
 
         log.progress(f"Found {len(history_files)} history file(s)")
 
-        # Move all history files to the export folder
+        # Move all history files to the export folder, stripping the "watched-" prefix
+        # so downstream processing (which globs for "history*.json") still finds them
         moved_count = 0
         for history_file_path in history_files:
             filename = os.path.basename(history_file_path)
+            if filename.startswith("watched-"):
+                filename = filename[len("watched-"):]
             destination_path = os.path.join(export_folder, filename)
             shutil.move(history_file_path, destination_path)
             log.success(f"Moved {filename}")
@@ -100,29 +96,24 @@ def move_trakt_files():
 
         log.success(f"Successfully moved {moved_count} history file(s) to {export_folder}")
 
-        # Look for ratings files in the entinval/ratings subfolder
-        ratings_folder = os.path.join(temp_extract_path, "entinval", "ratings")
+        # Look for ratings files at the export root
+        ratings_files = glob.glob(os.path.join(temp_extract_path, "ratings-*.json"))
 
-        if os.path.exists(ratings_folder):
-            ratings_files = glob.glob(os.path.join(ratings_folder, "ratings*.json"))
+        if ratings_files:
+            log.progress(f"Found {len(ratings_files)} ratings file(s)")
 
-            if ratings_files:
-                log.progress(f"Found {len(ratings_files)} ratings file(s)")
+            # Move all ratings files to the export folder
+            ratings_moved = 0
+            for ratings_file_path in ratings_files:
+                filename = os.path.basename(ratings_file_path)
+                destination_path = os.path.join(export_folder, filename)
+                shutil.move(ratings_file_path, destination_path)
+                log.success(f"Moved {filename}")
+                ratings_moved += 1
 
-                # Move all ratings files to the export folder
-                ratings_moved = 0
-                for ratings_file_path in ratings_files:
-                    filename = os.path.basename(ratings_file_path)
-                    destination_path = os.path.join(export_folder, filename)
-                    shutil.move(ratings_file_path, destination_path)
-                    log.success(f"Moved {filename}")
-                    ratings_moved += 1
-
-                log.success(f"Successfully moved {ratings_moved} ratings file(s) to {export_folder}")
-            else:
-                log.info("No ratings files found in ratings subfolder")
+            log.success(f"Successfully moved {ratings_moved} ratings file(s) to {export_folder}")
         else:
-            log.info("No ratings subfolder found")
+            log.info("No ratings files found in the export")
 
         # Clean up temp folder and original zip
         shutil.rmtree(temp_extract_path, ignore_errors=True)

@@ -13,6 +13,7 @@ from nltk.stem import WordNetLemmatizer
 from src.utils.file_operations import check_file_exists
 from src.utils.web_operations import open_web_urls
 from src.utils.utils_functions import record_successful_run, enforce_snake_case
+from src.utils.logger import log, Verbosity
 import requests
 import time
 load_dotenv()
@@ -89,8 +90,12 @@ def identify_language_new_pods(df, list_new, dict_pod_language):
 def identify_language(df, list_new):
     with open(path_dict_language, 'r') as f:
         dict_pod_language = json.load(f)
-    if len(list_new) > 0:
-        dict_pod_language = identify_language_new_pods(df, list_new, dict_pod_language)
+    all_podcasts = df['podcast_name'].dropna().unique()
+    missing_from_cache = [p for p in all_podcasts if p not in dict_pod_language]
+    to_detect = list(set(list_new) | set(missing_from_cache))
+    log.info(f"There are {len(to_detect)} podcasts who need language detection")
+    if len(to_detect) > 0:
+        dict_pod_language = identify_language_new_pods(df, to_detect, dict_pod_language)
     df['language'] = df['podcast_name'].map(dict_pod_language)
     return df
 
@@ -341,6 +346,7 @@ def add_columns(df):
         log.normal(f"Podcast mapping: {already_mapped} already mapped, {len(list_new)} new podcast(s) need discovery")
         missing_name_genre(df, list_new)
         df = retrieve_name_genre(df)
+        list_new = list(df[df["podcast"].isin(list_new)]["podcast_name"].unique())
     else:
         log.normal(f"Podcast mapping: all {already_mapped} podcasts already mapped")
     return df, list_new
@@ -1120,19 +1126,6 @@ def full_pocket_casts_pipeline(auto_full=False, auto_process_only=False):
     return success
 
 
-# ============================================================================
-# LEGACY FUNCTION (for backward compatibility)
-# ============================================================================
-
-def process_pocket_casts_export(upload="Y"):
-    """Legacy function - use full_pocket_casts_pipeline() instead"""
-    log.warning('This is a legacy function. Please use full_pocket_casts_pipeline() instead.')
-    log.info('Starting the processing of the Pocket Casts export \n')
-    find_unzip_folder("pocket_casts")
-    clean_rename_move_folder("files/exports", os.path.expanduser("~/Downloads"), "pocket_casts_export_unzipped", "pocket_casts_exports")
-    create_pocket_casts_file()
-    log.info('Pocket Cast processed files were created \n')
-    log.info(f'📁 Output: {OUTPUT_FILE}')
-
 if __name__ == "__main__":
+    log.set_verbosity(Verbosity.VERBOSE)
     full_pocket_casts_pipeline()

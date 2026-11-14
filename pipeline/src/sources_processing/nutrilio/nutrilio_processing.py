@@ -1044,18 +1044,6 @@ def full_nutrilio_pipeline(auto_full=False, auto_process_only=False):
     return success
 
 
-# Legacy function for backward compatibility
-def process_nutrilio_export(upload="Y"):
-    """
-    Legacy function for backward compatibility.
-    This maintains the original interface while using the new pipeline.
-    """
-    if upload == "Y":
-        return full_nutrilio_pipeline(auto_full=True)
-    else:
-        return create_nutrilio_processed_files()
-
-
 if __name__ == "__main__":
     # Allow running this file directly
     log.info("Nutrilio Source Processing Tool")

@@ -464,6 +464,19 @@ def collect_user_choices(registry):
     log.prompt(" [Timezone] - Requires timezone correction")
     log.prompt("-" * 60)
 
+    # Ask once whether to process everything or hand-pick sources
+    log.prompt("")
+    while True:
+        scope_choice = input("Process (1) all sources or (2) only some? (1/2): ").strip()
+        if scope_choice in ['1', '2']:
+            break
+        log.prompt(" Invalid input. Please enter 1 or 2.")
+
+    if scope_choice == '1':
+        selected = list(selectable_sources.keys())
+        log.header(f"Selected all {len(selected)} source(s) for processing")
+        return selected
+
     # Collect user choices
     selected = []
     log.prompt("\n Select which data SOURCES to update:\n")
@@ -486,19 +499,27 @@ def collect_user_choices(registry):
 
 def handle_geocoding_dependency(selected_sources, registry):
     """
-    Handle Google Maps timeline download and geocoding setup.
+    Decide whether Google Maps + Manual Location need to be added to the processing
+    queue, so the geocoding file they produce is available for timezone correction.
+
+    This function does NOT download or process anything itself — it only decides
+    and queues. Both sources then go through the normal manual-download phase
+    (download+move) and automated processing phase (actual processing) like any
+    other source. This keeps all heavy work out of the input-collection phase, so
+    the user isn't left waiting mid-prompt with the terminal otherwise idle.
 
     Flow:
-    - If any selected source requires timezone correction → auto-add Google Maps (no question)
+    - If any selected source requires timezone correction → auto-add both (no question)
     - If no timezone needed → ask user if they want to update Google Maps Timeline
-    - Google Maps processing generates the geocoding file for timezone correction
+    - Ordering is enforced later, by prioritize_geocoding_sources(), since both must
+      be fully processed before any timezone-dependent source runs.
 
     Args:
         selected_sources (list): List of selected source names
         registry (dict): Pipeline registry
 
     Returns:
-        bool: True if geocoding handled successfully (or not needed), False on failure
+        list: selected_sources, with 'google_maps' and 'manual_location' added if needed
     """
     needs_timezone = any(
         registry[source]['requires_timezone']
@@ -506,10 +527,8 @@ def handle_geocoding_dependency(selected_sources, registry):
         if source in registry
     )
 
-    process_google_maps = False
-
     if needs_timezone:
-        # Auto-add Google Maps — required for timezone correction
+        # Auto-add — required for timezone correction
         tz_sources = [
             registry[source]['name']
             for source in selected_sources
@@ -519,50 +538,42 @@ def handle_geocoding_dependency(selected_sources, registry):
         log.milestone("The following sources require timezone correction:")
         for source in tz_sources:
             log.summary(f" • {source}")
-        log.milestone("Google Maps Timeline will be downloaded automatically.")
-        process_google_maps = True
+        log.milestone("Google Maps Timeline will be downloaded and processed automatically.")
+        add_geocoding_sources = True
+    elif 'google_maps' in selected_sources:
+        # Already picked directly in source selection — nothing more to ask
+        add_geocoding_sources = True
     else:
         # Optional — ask user
         choice = input("\nWould you also like to update Google Maps Timeline? (Y/N): ").strip().upper()
-        process_google_maps = (choice == 'Y')
-        if not process_google_maps:
+        add_geocoding_sources = (choice == 'Y')
+        if not add_geocoding_sources:
             log.info("Skipping Google Maps update")
-            return True
+            return selected_sources
 
-    try:
-        # Download Google Maps data
-        google_maps_config = registry.get('google_maps')
-        if google_maps_config and google_maps_config['download_function']:
-            log.progress("Downloading Google Maps Timeline...")
-            download_confirmed = google_maps_config['download_function']()
+    updated_sources = list(selected_sources)
+    for source in ('google_maps', 'manual_location'):
+        if source not in updated_sources:
+            updated_sources.append(source)
 
-            if download_confirmed and google_maps_config['move_function']:
-                google_maps_config['move_function']()
-                log.success("Google Maps files moved successfully")
+    return updated_sources
 
-        # Process google_maps to generate location data
-        log.progress("⚙️  Processing Google Maps data...")
-        google_maps_success = full_google_maps_pipeline(auto_process_only=True)
 
-        if not google_maps_success:
-            log.error("Google Maps processing failed!")
-            return False
+def prioritize_geocoding_sources(selected_sources):
+    """
+    Move 'google_maps' and 'manual_location' to the front of the processing queue
+    (in that relative order) since any timezone-dependent source needs the geocoding
+    file they produce to already exist. Everything else keeps its original order.
 
-        # Process manual_location to generate geocoding file
-        log.progress("⚙️  Generating geocoding file from location data...")
-        manual_location_success = full_manual_location_pipeline(auto_process_only=True)
+    Args:
+        selected_sources (list): Sources queued for the automated processing phase
 
-        if not manual_location_success:
-            log.error("Geocoding file generation failed!")
-            return False
-
-        log.milestone("Geocoding data is ready for timezone correction")
-        return True
-
-    except Exception as e:
-        log.error(f"ERROR during geocoding setup: {str(e)}")
-        log.warning("Timezone-dependent sources may not process correctly.")
-        return False
+    Returns:
+        list: Reordered sources
+    """
+    priority = [s for s in ('google_maps', 'manual_location') if s in selected_sources]
+    rest = [s for s in selected_sources if s not in priority]
+    return priority + rest
 
 
 def handle_manual_downloads(selected_sources, registry):
@@ -573,14 +584,20 @@ def handle_manual_downloads(selected_sources, registry):
     Args:
         selected_sources (list): List of selected source names
         registry (dict): Pipeline registry
+
+    Returns:
+        dict: Results with 'success' (downloaded+moved), 'skipped' (not confirmed/available
+              this run — not a failure) and 'failed' (download/move errored) lists
     """
     # Filter sources that require manual downloads
     manual_sources = [s for s in selected_sources
                       if s in registry and registry[s]['download_method'] in ['manual_web', 'manual_app', 'email']]
 
+    results = {'success': [], 'skipped': [], 'failed': []}
+
     if not manual_sources:
         log.info("No manual downloads required (API sources only)")
-        return
+        return results
 
     log.header("MANUAL DOWNLOAD PHASE")
     log.prompt(f"Processing {len(manual_sources)} source(s) requiring manual downloads\n")
@@ -589,31 +606,90 @@ def handle_manual_downloads(selected_sources, registry):
         config = registry[source]
         log.source_header(i, len(manual_sources), config['name'])
 
-        if config['download_function']:
-            try:
-                download_confirmed = config['download_function']()
-
-                if download_confirmed:
-                    if config['move_function']:
-                        try:
-                            log.progress(f"📁 Moving {config['name']} files...")
-                            config['move_function']()
-                            log.success("Files moved successfully")
-                        except Exception as e:
-                            log.warning(f"Error moving files: {str(e)}")
-                            log.warning("You may need to move files manually to the appropriate export folder")
-                    else:
-                        log.success("Download confirmed (no file movement needed)")
-                else:
-                    log.info(f"Skipping {config['name']} - download not confirmed")
-
-            except Exception as e:
-                log.error(f"Error during {config['name']} download process: {str(e)}")
-                log.info("Continuing with next source...")
-        else:
+        if not config['download_function']:
             log.warning(f"No download function configured for {config['name']}")
+            results['failed'].append({'topic': source, 'name': config['name'], 'error': 'No download function configured'})
+            continue
+
+        try:
+            download_confirmed = config['download_function']()
+
+            if download_confirmed:
+                if config['move_function']:
+                    try:
+                        log.progress(f"📁 Moving {config['name']} files...")
+                        config['move_function']()
+                        log.success("Files moved successfully")
+                        results['success'].append(source)
+                    except Exception as e:
+                        log.warning(f"Error moving files: {str(e)}")
+                        log.warning("You may need to move files manually to the appropriate export folder")
+                        results['failed'].append({'topic': source, 'name': config['name'], 'error': f'Move failed: {str(e)}'})
+                else:
+                    log.success("Download confirmed (no file movement needed)")
+                    results['success'].append(source)
+            else:
+                log.info(f"Skipping {config['name']} - download not confirmed")
+                results['skipped'].append(source)
+
+        except Exception as e:
+            log.error(f"Error during {config['name']} download process: {str(e)}")
+            log.info("Continuing with next source...")
+            results['failed'].append({'topic': source, 'name': config['name'], 'error': str(e)})
 
     log.milestone("Manual download phase complete")
+    return results
+
+
+def run_stage(items, registry, invoke, failure_label='Pipeline returned failure status'):
+    """
+    Run `invoke(config)` for each item against the registry, uniformly catching
+    exceptions and tracking success/failure/elapsed time so every stage (source
+    processing, topic coordination, website maintenance) reports the same way.
+
+    Args:
+        items (list): Registry keys to process, in order
+        registry (dict): Pipeline registry
+        invoke (callable): Takes a registry config dict, returns bool success
+        failure_label (str): Error text used when invoke() returns False (vs raising)
+
+    Returns:
+        dict: {'success': [...], 'failed': [{'topic', 'name', 'error'}, ...], 'timings': {item: seconds}}
+    """
+    results = {'success': [], 'failed': [], 'timings': {}}
+
+    for i, item in enumerate(items, 1):
+        config = registry[item]
+        log.source_header(i, len(items), config['name'])
+
+        t_start = time.time()
+        try:
+            success = invoke(config)
+            elapsed = time.time() - t_start
+            results['timings'][item] = elapsed
+
+            if success:
+                results['success'].append(item)
+                log.milestone(f"{config['name']} completed ({elapsed:.1f}s)")
+            else:
+                results['failed'].append({
+                    'topic': item,
+                    'name': config['name'],
+                    'error': failure_label
+                })
+                log.error(f"{config['name']} processing failed")
+
+        except Exception as e:
+            results['timings'][item] = time.time() - t_start
+            results['failed'].append({
+                'topic': item,
+                'name': config['name'],
+                'error': str(e)
+            })
+            log.error(f"ERROR processing {config['name']}: {str(e)}")
+            log.info("Continuing with next item...")
+
+    return results
 
 
 def run_processing_pipelines(selected_topics, registry):
@@ -626,52 +702,18 @@ def run_processing_pipelines(selected_topics, registry):
         registry (dict): Pipeline registry
 
     Returns:
-        dict: Results with 'success' and 'failed' lists
+        dict: Results with 'success', 'failed' and 'timings'
     """
     log.header("AUTOMATED PROCESSING PHASE")
     log.prompt(f"Processing {len(selected_topics)} data source(s)...\n")
 
-    results = {
-        'success': [],
-        'failed': []
-    }
-
-    for i, topic in enumerate(selected_topics, 1):
-        config = registry[topic]
-        log.source_header(i, len(selected_topics), config['name'])
-
-        try:
-            t_start = time.time()
-            success = config['function'](auto_process_only=True)
-            elapsed = time.time() - t_start
-
-            if success:
-                results['success'].append(topic)
-                log.milestone(f"{config['name']} completed ({elapsed:.1f}s)")
-            else:
-                results['failed'].append({
-                    'topic': topic,
-                    'name': config['name'],
-                    'error': 'Pipeline returned failure status'
-                })
-                log.error(f"{config['name']} processing failed")
-
-        except Exception as e:
-            results['failed'].append({
-                'topic': topic,
-                'name': config['name'],
-                'error': str(e)
-            })
-            log.error(f"ERROR processing {config['name']}: {str(e)}")
-            log.info("Continuing with next source...")
-
-    return results
+    return run_stage(selected_topics, registry, lambda config: config['function'](auto_process_only=True))
 
 
 def run_impacted_topics(successful_sources, registry):
     """
     Automatically run topic coordinators based on which sources were successfully processed.
-    Each topic coordinator runs with option 2 (auto_process_only=True) so it won't prompt
+    Each topic coordinator runs with option 2 (merge_only=True) so it won't prompt
     for downloads - it just merges existing processed source files.
 
     Args:
@@ -679,54 +721,25 @@ def run_impacted_topics(successful_sources, registry):
         registry (dict): Pipeline registry
 
     Returns:
-        dict: Results with 'success' and 'failed' lists
+        dict: Results with 'success', 'failed' and 'timings'
     """
     # Determine which topics need to be run
     impacted_topics = get_impacted_topics(successful_sources)
 
     if not impacted_topics:
         log.info("No topic coordinators need to be run")
-        return {'success': [], 'failed': []}
+        return {'success': [], 'failed': [], 'timings': {}}
 
     log.header("TOPIC COORDINATION")
     log.prompt(f"Detected {len(impacted_topics)} impacted topic(s) based on processed sources")
     topic_names = ', '.join([registry[t]['name'] for t in impacted_topics])
     log.prompt(f"Impacted topics: {topic_names}\n")
 
-    results = {
-        'success': [],
-        'failed': []
-    }
-
-    for i, topic in enumerate(impacted_topics, 1):
-        config = registry[topic]
-        log.source_header(i, len(impacted_topics), config['name'])
-
-        try:
-            # Run topic coordinator with merge_only=True (sources already processed)
-            success = config['function'](merge_only=True)
-
-            if success:
-                results['success'].append(topic)
-                log.milestone(f"{config['name']} completed successfully")
-            else:
-                results['failed'].append({
-                    'topic': topic,
-                    'name': config['name'],
-                    'error': 'Topic coordinator returned failure status'
-                })
-                log.error(f"{config['name']} failed")
-
-        except Exception as e:
-            results['failed'].append({
-                'topic': topic,
-                'name': config['name'],
-                'error': str(e)
-            })
-            log.error(f"ERROR running {config['name']}: {str(e)}")
-            log.info("Continuing with next topic...")
-
-    return results
+    return run_stage(
+        impacted_topics, registry,
+        lambda config: config['function'](merge_only=True),
+        failure_label='Topic coordinator returned failure status'
+    )
 
 
 def run_website_maintenance(registry):
@@ -738,44 +751,29 @@ def run_website_maintenance(registry):
         registry (dict): Pipeline registry
 
     Returns:
-        dict: Results with 'success' and 'failed' lists
+        dict: Results with 'success', 'failed' and 'timings'
     """
     log.subheader("WEBSITE MAINTENANCE")
 
-    config = registry['website_maintenance']
-    results = {
-        'success': [],
-        'failed': []
-    }
-
-    try:
-        success = config['function'](auto_mode=True)
-
-        if success:
-            results['success'].append('website_maintenance')
-            log.milestone("Website maintenance completed successfully")
-        else:
-            results['failed'].append({
-                'topic': 'website_maintenance',
-                'name': config['name'],
-                'error': 'Website maintenance returned failure status'
-            })
-            log.error("Website maintenance failed")
-
-    except Exception as e:
-        results['failed'].append({
-            'topic': 'website_maintenance',
-            'name': config['name'],
-            'error': str(e)
-        })
-        log.error(f"ERROR running website maintenance: {str(e)}")
-
-    return results
+    return run_stage(
+        ['website_maintenance'], registry,
+        lambda config: config['function'](auto_mode=True),
+        failure_label='Website maintenance returned failure status'
+    )
 
 
-def generate_report(source_results, topic_results, maintenance_results, registry):
+def generate_report(source_results, topic_results, maintenance_results, registry,
+                     manual_download_results=None):
     """Generate and display compact final processing report."""
-    log.report_table(source_results, topic_results, maintenance_results, registry)
+    timings = {}
+    timings.update(source_results.get('timings', {}))
+    timings.update(topic_results.get('timings', {}))
+
+    log.report_table(
+        source_results, topic_results, maintenance_results, registry,
+        timings=timings,
+        manual_download_results=manual_download_results,
+    )
 
 
 def batch_download_process_upload():
@@ -801,16 +799,21 @@ def batch_download_process_upload():
             log.warning("No sources selected. Exiting.")
             return
 
-        # Step 2: Handle geocoding / Google Maps (auto or optional)
-        handle_geocoding_dependency(selected_sources, PIPELINE_REGISTRY)
+        # Step 2: Decide whether Google Maps + Manual Location need to be queued
+        # (needed for timezone correction). Nothing is downloaded or processed here —
+        # just queued, like any other selected source.
+        selected_sources = handle_geocoding_dependency(selected_sources, PIPELINE_REGISTRY)
 
         # Step 3: Handle manual downloads (all other downloads)
-        handle_manual_downloads(selected_sources, PIPELINE_REGISTRY)
+        manual_download_results = handle_manual_downloads(selected_sources, PIPELINE_REGISTRY)
 
         log.header("USER INPUT COMPLETE — STARTING AUTOMATED PROCESSING")
 
-        # Step 4: Process all selected sources (uninterrupted)
-        source_results = run_processing_pipelines(selected_sources, PIPELINE_REGISTRY)
+        # Step 4: Process all selected sources (uninterrupted). Google Maps and Manual
+        # Location go first, since the geocoding file they produce is needed by any
+        # timezone-dependent source processed afterward.
+        processing_order = prioritize_geocoding_sources(selected_sources)
+        source_results = run_processing_pipelines(processing_order, PIPELINE_REGISTRY)
 
         # Step 5: Auto-detect and run impacted topic coordinators (merge_only)
         successful_sources = source_results['success']
@@ -820,7 +823,10 @@ def batch_download_process_upload():
         maintenance_results = run_website_maintenance(PIPELINE_REGISTRY)
 
         # Step 7: Generate compact report
-        generate_report(source_results, topic_results, maintenance_results, PIPELINE_REGISTRY)
+        generate_report(
+            source_results, topic_results, maintenance_results, PIPELINE_REGISTRY,
+            manual_download_results=manual_download_results,
+        )
 
     except KeyboardInterrupt:
         log.blank()

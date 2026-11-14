@@ -125,7 +125,7 @@ def full_fitness_pipeline(auto_full=False, auto_process_only=False, skip_source=
         log.milestone(f"\n Running full Fitness pipeline...")
         if not skip_source:
             log.info(f"\n📥 Step 1: Running garmin source pipeline...")
-            source_success = full_garmin_pipeline(auto_process_only=True)
+            source_success = full_garmin_pipeline(auto_full=True)
             if not source_success:
                 log.warning("Source pipeline failed, but attempting to use existing source data...")
         

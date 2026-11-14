@@ -782,18 +782,6 @@ def full_letterboxd_pipeline(auto_full=False, auto_process_only=False):
     return success
 
 
-# Legacy function for backward compatibility
-def process_letterboxd_export(upload="Y"):
-    """
-    DEPRECATED: Legacy function for backward compatibility.
-    Use full_letterboxd_pipeline() for source processing or
-    the Movies topic coordinator for website generation and upload.
-    """
-    log.warning("process_letterboxd_export() is deprecated.")
-    log.info(" Using new source pipeline...")
-    return full_letterboxd_pipeline(auto_process_only=True)
-
-
 if __name__ == "__main__":
     # Allow running this file directly
     log.progress("Letterboxd Source Processing Tool")

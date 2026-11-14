@@ -317,12 +317,17 @@ def create_manual_location_file():
 # PIPELINE FUNCTIONS
 # ============================================================================
 
-def full_manual_location_pipeline():
+def full_manual_location_pipeline(auto_full=False, auto_process_only=False):
     """
     Complete Manual Location SOURCE processor pipeline.
 
     Manual location data is entered directly in Excel, so there is only one option:
     1. Process existing data
+
+    Args:
+        auto_full (bool): Accepted for interface consistency with other full_*_pipeline
+            functions (see pipeline/CLAUDE.md) — there's only one mode here, so unused.
+        auto_process_only (bool): Same as above — unused, only one mode exists.
 
     Returns:
         bool: True if pipeline completed successfully, False otherwise

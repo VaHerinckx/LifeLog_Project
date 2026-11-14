@@ -151,9 +151,23 @@ class Logger:
     # SPECIAL: Final report table
     # ================================================================
 
-    def report_table(self, source_results, topic_results, maintenance_results, registry, timings=None):
+    def report_table(self, source_results, topic_results, maintenance_results, registry,
+                      timings=None, manual_download_results=None):
         """Print a compact final report table. Always shown."""
         self.header("FINAL REPORT")
+
+        # Manual download phase
+        if manual_download_results and any(manual_download_results.get(k) for k in ('success', 'skipped', 'failed')):
+            print(f"\n  {'Manual Download':<28} {'Status':<10}")
+            print(f"  {'─' * 38}")
+            for source in manual_download_results.get('success', []):
+                name = registry.get(source, {}).get('name', source)[:27]
+                print(f"  {name:<28} {GREEN}✔{RESET}")
+            for source in manual_download_results.get('skipped', []):
+                name = registry.get(source, {}).get('name', source)[:27]
+                print(f"  {name:<28} {YELLOW}—{RESET} (skipped)")
+            for failure in manual_download_results.get('failed', []):
+                print(f"  {failure.get('name', '?')[:27]:<28} {RED}✗{RESET}")
 
         # Source results
         all_sources = source_results.get('success', []) + [
@@ -161,18 +175,18 @@ class Logger:
         ]
 
         if all_sources:
-            print(f"  {'Source':<28} {'Status':<10} {'Records':<12} {'Time':<8}")
-            print(f"  {'─' * 56}")
+            print(f"\n  {'Source':<28} {'Status':<10} {'Time':<8}")
+            print(f"  {'─' * 46}")
 
             for source in source_results.get('success', []):
                 name = registry.get(source, {}).get('name', source)[:27]
-                timing = timings.get(source, '') if timings else ''
-                records = timings.get(f'{source}_records', '') if timings else ''
-                print(f"  {name:<28} {GREEN}✔{RESET}{'':>8} {str(records):<12} {timing}")
+                elapsed = timings.get(source) if timings else None
+                timing = f"{elapsed:.1f}s" if elapsed is not None else ''
+                print(f"  {name:<28} {GREEN}✔{RESET}{'':>8} {timing}")
 
             for failure in source_results.get('failed', []):
                 name = failure.get('name', '?')[:27]
-                print(f"  {name:<28} {RED}✗{RESET}{'':>8} {'—':<12} {'—'}")
+                print(f"  {name:<28} {RED}✗{RESET}{'':>8} {'—'}")
 
         # Topic results
         topic_all = topic_results.get('success', []) + [
@@ -180,16 +194,18 @@ class Logger:
         ]
 
         if topic_all:
-            print(f"\n  {'Topic':<28} {'Status':<10}")
-            print(f"  {'─' * 38}")
+            print(f"\n  {'Topic':<28} {'Status':<10} {'Time':<8}")
+            print(f"  {'─' * 46}")
 
             for topic in topic_results.get('success', []):
                 name = registry.get(topic, {}).get('name', topic)[:27]
-                print(f"  {name:<28} {GREEN}✔{RESET}")
+                elapsed = timings.get(topic) if timings else None
+                timing = f"{elapsed:.1f}s" if elapsed is not None else ''
+                print(f"  {name:<28} {GREEN}✔{RESET}{'':>8} {timing}")
 
             for failure in topic_results.get('failed', []):
                 name = failure.get('name', '?')[:27]
-                print(f"  {name:<28} {RED}✗{RESET}")
+                print(f"  {name:<28} {RED}✗{RESET}{'':>8} {'—'}")
 
         # Maintenance
         if maintenance_results.get('failed'):
@@ -199,6 +215,8 @@ class Logger:
 
         # Overall
         total_failed = (
+            len(manual_download_results.get('failed', [])) if manual_download_results else 0
+        ) + (
             len(source_results.get('failed', []))
             + len(topic_results.get('failed', []))
             + len(maintenance_results.get('failed', []))

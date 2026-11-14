@@ -319,7 +319,8 @@ export const DataProvider = ({ children }) => {
               cleanedData = cleanedData.map(toggle => {
                 const trackDuration = toggle.track_duration ? parseInt(toggle.track_duration) : 0;
                 const completion = toggle.completion ? parseFloat(toggle.completion) : 0;
-                const listeningSeconds = Math.round((trackDuration / 1000) * (completion / 100));
+                // completion is a 0-1 fraction from the pipeline; listening_seconds is pre-computed
+                const listeningSeconds = toggle.listening_seconds ? parseInt(toggle.listening_seconds) : Math.round((trackDuration / 1000) * completion);
 
                 // Extract year from timestamp (keep as string for filtering)
                 const listeningYear = toggle.timestamp ? toggle.timestamp.substring(0, 4) : null;
@@ -377,7 +378,9 @@ export const DataProvider = ({ children }) => {
                 total_awake_minutes: day.total_awake_minutes ? parseFloat(day.total_awake_minutes) : 0,
                 total_screen_time_minutes: day.total_screen_time_minutes ? parseFloat(day.total_screen_time_minutes) : 0,
                 total_phone_pickups: day.total_phone_pickups ? parseInt(day.total_phone_pickups) : 0,
-                total_screen_before_sleep_minutes: day.total_screen_before_sleep_minutes ? parseFloat(day.total_screen_before_sleep_minutes) : 0
+                total_screen_before_sleep_minutes: day.total_screen_before_sleep_minutes ? parseFloat(day.total_screen_before_sleep_minutes) : 0,
+                // Body metrics
+                body_weight_kg: day.body_weight_kg ? parseFloat(day.body_weight_kg) : null
               }));
             }
 

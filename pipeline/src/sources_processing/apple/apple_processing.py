@@ -420,17 +420,6 @@ def create_apple_file():
 
 
 
-def process_apple_export(upload="Y"):
-    """
-    Legacy function for backward compatibility.
-    This maintains the original interface while using the new pipeline.
-    """
-    if upload == "Y":
-        return full_apple_pipeline(auto_full=True)
-    else:
-        return create_apple_file()
-
-
 def full_apple_pipeline(auto_full=False, auto_process_only=False):
     """
     Complete Apple Health SOURCE PROCESSOR pipeline (NO UPLOAD).

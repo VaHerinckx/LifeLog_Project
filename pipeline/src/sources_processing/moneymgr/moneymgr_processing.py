@@ -279,18 +279,6 @@ def full_moneymgr_pipeline(auto_full=False, auto_process_only=False):
     return success
 
 
-# Legacy function for backward compatibility - redirects to new structure
-def process_moneymgr_export(upload="Y"):
-    """
-    DEPRECATED: Legacy function for backward compatibility.
-    Use full_moneymgr_pipeline() for source processing or
-    the Finance topic coordinator for website generation and upload.
-    """
-    log.warning("process_moneymgr_export() is deprecated.")
-    log.info(" Using new source pipeline...")
-    return full_moneymgr_pipeline(auto_process_only=True)
-
-
 if __name__ == "__main__":
     # Allow running this file directly
     log.progress("Money Manager Source Processing Tool")

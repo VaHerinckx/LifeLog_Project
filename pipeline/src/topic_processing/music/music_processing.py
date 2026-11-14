@@ -161,13 +161,19 @@ def enrich_with_spotify_metadata(df):
     track_df = get_track_info(token, unique_tracks, tracks_work_file)
 
     # Merge artist info (use lowercase for case-insensitive merge)
-    log.progress("Merging artist metadata...")
+    log.normal("Merging artist metadata...")
     df['_artist_name_lower'] = df['artist_name'].astype(str).str.lower()
     artist_df['_artist_name_lower'] = artist_df['artist_name'].astype(str).str.lower()
     artist_df_no_name = artist_df.drop(columns=['artist_name'])  # Remove to avoid duplicate column
 
+    rows_before = len(df)
     df_merge_artist = pd.merge(df, artist_df_no_name, how='left', on='_artist_name_lower')
     df_merge_artist = df_merge_artist.drop(columns=['_artist_name_lower'])
+    if len(df_merge_artist) > rows_before:
+        log.warning(
+            f"Artist merge grew row count {rows_before:,} → {len(df_merge_artist):,} "
+            f"— artists_infos.csv likely has duplicate artist_name entries"
+        )
 
     # Check if artist_artwork_url was merged
     if 'artist_artwork_url' in df_merge_artist.columns:
@@ -177,7 +183,7 @@ def enrich_with_spotify_metadata(df):
         log.warning(f"artist_artwork_url NOT in artist merge result")
 
     # Merge track info (only new columns)
-    log.progress("Merging track metadata...")
+    log.normal("Merging track metadata...")
     cols_to_use = list(track_df.columns.difference(df_merge_artist.columns))
     cols_to_use.append('song_key')
 
@@ -191,8 +197,14 @@ def enrich_with_spotify_metadata(df):
     track_df_subset['_song_key_lower'] = track_df_subset['song_key'].astype(str).str.lower()
     track_df_subset = track_df_subset.drop(columns=['song_key'])  # Remove original to avoid duplicate
 
+    rows_before = len(df_merge_artist)
     df_enriched = pd.merge(df_merge_artist, track_df_subset, how='left', on='_song_key_lower')
     df_enriched = df_enriched.drop(columns=['_song_key_lower'])  # Clean up temp column
+    if len(df_enriched) > rows_before:
+        log.warning(
+            f"Track merge grew row count {rows_before:,} → {len(df_enriched):,} "
+            f"— tracks_infos.csv likely has duplicate song_key entries"
+        )
 
     # Check if album_artwork_url was merged
     if 'album_artwork_url' in df_enriched.columns:
@@ -201,7 +213,7 @@ def enrich_with_spotify_metadata(df):
     else:
         log.warning(f"album_artwork_url NOT in track merge result")
 
-    log.success(f"Enrichment complete: {len(df_enriched.columns)} total columns")
+    log.normal(f"Enrichment complete: {len(df_enriched.columns)} total columns")
 
     return df_enriched
 
@@ -599,19 +611,23 @@ def create_music_file():
 
     try:
         # Step 1: Load source data
+        log.normal("Loading source data (Last.fm + Spotify legacy)...")
         df = load_source_data()
 
         if df.empty:
             log.error("No source data available")
             return False
+        log.normal(f"Loaded {len(df):,} listening records")
 
         # Step 2: Enrich with Spotify metadata
         df = enrich_with_spotify_metadata(df)
 
         # Step 3: Calculate listening statistics
+        log.normal("Calculating listening statistics (completion, skip detection)...")
         df = compute_completion(df)
 
         # Step 4: Calculate discovery flags
+        log.normal("Calculating discovery flags...")
         df = calculate_discovery_flags(df)
 
         # Step 5: Select output columns (filter work columns)
@@ -627,7 +643,7 @@ def create_music_file():
         output_path = 'files/topic_processed_files/music/music_processed.csv'
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-        log.success(f"\n Saving topic processed data to {output_path}...")
+        log.normal(f"Saving topic processed data to {output_path}...")
         df.to_csv(output_path, sep='|', index=False, encoding='utf-8')
 
         log.success(f"Successfully processed music data!")
@@ -645,6 +661,7 @@ def create_music_file():
             log.info(f"{skip_status} {str(row['timestamp'])[:16]} | {row['artist_name']} - {row['track_name']} ({completion_pct:.0f}%)")
 
         # Step 9: Generate website files
+        log.normal("Generating website files for Music page...")
         website_success = generate_music_website_files(df)
 
         if not website_success:

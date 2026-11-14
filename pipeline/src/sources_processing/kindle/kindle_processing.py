@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from src.utils.file_operations import find_unzip_folder, clean_rename_move_folder, check_file_exists
-from src.utils.web_operations import open_web_urls, prompt_user_download_status
+from src.utils.web_operations import open_web_urls, prompt_user_data_ready_status
 # Drive operations not needed - source processor doesn't upload
 from src.utils.utils_functions import record_successful_run
 from src.utils.logger import log
@@ -369,7 +369,7 @@ def download_kindle_data():
     log.info(" 4. Wait for Amazon to prepare your data (can take several days)")
     log.info(" 5. Download the ZIP file when you receive the email notification")
 
-    response = prompt_user_download_status("Kindle")
+    response = prompt_user_data_ready_status("Kindle")
     return response
 
 
@@ -866,16 +866,6 @@ def create_kindle_file():
 
 
 
-
-def process_kindle_export(upload="Y"):
-    """
-    Legacy function for backward compatibility.
-    This maintains the original interface while using the new pipeline.
-    """
-    if upload == "Y":
-        return full_kindle_pipeline(auto_full=True)
-    else:
-        return create_kindle_file()
 
 
 def full_kindle_pipeline(auto_full=False, auto_process_only=False):

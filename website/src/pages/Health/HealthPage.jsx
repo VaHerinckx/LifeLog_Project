@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Activity, List, Grid, Calendar, Moon, Heart, Flag, Building2, Store, Clock } from 'lucide-react';
+import { Activity, List, Grid, Calendar, Moon, Heart, Flag, Building2, Store, Clock, Scale } from 'lucide-react';
 import { useData } from '../../context/DataContext';
 import { usePageTitle } from '../../hooks/usePageTitle';
 
@@ -162,6 +162,7 @@ const HealthPage = () => {
                 }}
                 icon={<Clock />}
                 dataSources={['healthDaily', 'healthHourly']}
+                initialValue={[String(new Date().getFullYear())]}
               />
               <Filter
                 type="multiselect"
@@ -302,6 +303,17 @@ const HealthPage = () => {
                 }}
                 icon={<Activity />}
               />
+              <KpiCard
+                dataSource="healthDaily"
+                metricOptions={{
+                  label: 'Avg. Body Weight (kg)',
+                  aggregation: 'average',
+                  field: 'body_weight_kg',
+                  decimals: 1,
+                  filterConditions: [{ field: 'body_weight_kg', operator: '>', value: 0 }]
+                }}
+                icon={<Scale />}
+              />
             </KPICardsPanel>
 
             {/* Tab Navigation */}
@@ -390,6 +402,7 @@ const HealthPage = () => {
                     { value: 'energy', label: 'Active Energy (kcal)', aggregation: 'average', field: 'total_active_energy_kcal', decimals: 0 },
                     { value: 'fitness', label: 'Fitness Feeling (1-5)', aggregation: 'average', field: 'fitness_feeling', decimals: 1},
                     { value: 'evaluation', label: 'Day Score (1-5)', aggregation: 'average', field: 'overall_evaluation', decimals: 1},
+                    { value: 'weight', label: 'Body Weight (kg)', aggregation: 'average', field: 'body_weight_kg', decimals: 1 },
                     { value: 'visits', label: 'Unique Places Visited', aggregation: 'count_distinct', field: 'place_name', decimals: 0, data: filteredHealthHourly, dateColumnName: 'datetime', filterConditions: [{ field: 'date', operator: '>=', value: '2025-03-01'}] },
                   ]}
                   defaultMetric="steps"

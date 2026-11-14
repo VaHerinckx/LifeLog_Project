@@ -224,7 +224,7 @@ const Homepage = () => {
   const currentYearMovies = useMemo(() => {
     if (!data?.movies) return [];
     return data.movies.filter(m => {
-      const d = m.timestamp instanceof Date ? m.timestamp : new Date(m.timestamp);
+      const d = m.date instanceof Date ? m.date : new Date(m.date);
       return d.getFullYear() === currentYear;
     });
   }, [data?.movies, currentYear]);
@@ -242,13 +242,21 @@ const Homepage = () => {
     });
   }, [data?.podcasts, currentYear]);
 
+  const currentYearHealth = useMemo(() => {
+    if (!data?.healthDaily) return [];
+    return data.healthDaily.filter(d => {
+      const dateStr = String(d.date ?? '');
+      return dateStr.startsWith(yearStr);
+    });
+  }, [data?.healthDaily, yearStr]);
+
   const quickStatsSources = useMemo(() => ({
     readingBooks: currentYearBooks,
     movies: currentYearMovies,
     music: currentYearMusic,
     podcasts: currentYearPodcasts,
-    healthDaily: data?.healthDaily || []
-  }), [currentYearBooks, currentYearMovies, currentYearMusic, currentYearPodcasts, data?.healthDaily]);
+    healthDaily: currentYearHealth
+  }), [currentYearBooks, currentYearMovies, currentYearMusic, currentYearPodcasts, currentYearHealth]);
 
   const isQuickStatsLoading = loading?.readingBooks || loading?.movies || loading?.music || loading?.podcasts || loading?.healthDaily;
 
@@ -346,7 +354,7 @@ const Homepage = () => {
               />
               <KpiCard
                 dataSource="movies"
-                metricOptions={{ label: 'Movies Watched', aggregation: 'count' }}
+                metricOptions={{ label: 'Movies Watched', aggregation: 'count_distinct', field: 'movie_id' }}
                 icon={<Film size={20} />}
               />
               <KpiCard

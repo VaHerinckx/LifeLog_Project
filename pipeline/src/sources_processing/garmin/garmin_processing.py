@@ -6,9 +6,10 @@ import fnmatch
 import fitparse
 import re
 import zipfile
+import glob
 # Drive operations removed - handled by topic coordinator
 from src.utils.file_operations import check_file_exists
-from src.utils.web_operations import open_web_urls, prompt_user_download_status
+from src.utils.web_operations import open_web_urls, prompt_user_data_ready_status
 
 # Constants
 DICT_STRESS_LEVEL = {0: 'Rest', 26: 'Low', 51: 'Medium', 76: 'High'}
@@ -65,7 +66,7 @@ DICT_COL = {
 }
 
 DICT_PATH = 'files/work_files/garmin_work_files/garmin_zip_dictionnary.json'
-from src.utils.logger import log
+from src.utils.logger import log, Verbosity
 
 
 def check_required_files():
@@ -209,22 +210,29 @@ def formatting_garmin_df(df, columns_datetime=None, columns_duration=None, colum
         return df
 
 
-def activity_summary_extract(path):
-    """Function to extract activity summaries from a JSON file and save to a CSV file"""
+def activity_summary_extract(activity_dir):
+    """Function to extract activity summaries from Garmin's (possibly chunked) JSON export files and save to a CSV file"""
     try:
         log.progress("Processing activity summaries...")
 
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Activity summary file not found: {path}")
+        # Garmin splits the export across multiple numbered files once activity count
+        # exceeds ~1000 (e.g. "..._1_summarizedActivities.json", "..._1001_summarizedActivities.json"),
+        # so merge every chunk found rather than assuming a single file.
+        chunk_paths = sorted(glob.glob(os.path.join(activity_dir, '*_summarizedActivities.json')))
+        if not chunk_paths:
+            raise FileNotFoundError(f"No activity summary files found in {activity_dir}")
 
-        with open(path, 'r') as f:
-            data = json.load(f)
+        list_dict = []
+        for chunk_path in chunk_paths:
+            with open(chunk_path, 'r') as f:
+                data = json.load(f)
+            if not data or 'summarizedActivitiesExport' not in data[0]:
+                raise ValueError(f"Invalid activity summary file format: {chunk_path}")
+            list_dict.extend(data[0]['summarizedActivitiesExport'])
 
-        if not data or 'summarizedActivitiesExport' not in data[0]:
-            raise ValueError("Invalid activity summary file format")
-
-        list_dict = data[0]['summarizedActivitiesExport']
         overall_df = pd.DataFrame(list_dict)
+        if 'activityId' in overall_df.columns:
+            overall_df = overall_df.drop_duplicates(subset='activityId')
 
         if overall_df.empty:
             log.warning("No activity data found in file")
@@ -805,7 +813,7 @@ def download_garmin_data():
     log.info(" 5. Download and extract the ZIP file to Downloads folder")
     log.info(" 6. The file should be named like 'DI_CONNECT_FITNESS_METRICS_[timestamp].zip'")
 
-    response = prompt_user_download_status("Garmin")
+    response = prompt_user_data_ready_status("Garmin")
     return response
 
 
@@ -857,10 +865,10 @@ def create_garmin_files():
 
     try:
         # Process activity summaries
-        activity_path = 'files/exports/garmin_exports/DI_CONNECT/DI-Connect-Fitness/valentin.herinckx@gmail.com_0_summarizedActivities.json'
+        activity_dir = 'files/exports/garmin_exports/DI_CONNECT/DI-Connect-Fitness'
 
-        if os.path.exists(activity_path):
-            df = activity_summary_extract(activity_path)
+        if glob.glob(os.path.join(activity_dir, '*_summarizedActivities.json')):
+            df = activity_summary_extract(activity_dir)
             if not df.empty:
                 log.success("Activity summaries processed successfully")
                 success_count += 1
@@ -875,7 +883,7 @@ def create_garmin_files():
             else:
                 log.error("Failed to process activity summaries")
         else:
-            log.error(f"Activity summary file not found: {activity_path}")
+            log.error(f"No activity summary files found in {activity_dir}")
 
         # Process training history
         if process_training_history():
@@ -898,17 +906,6 @@ def create_garmin_files():
     except Exception as e:
         log.error(f"Error in main processing: {e}")
         return False
-
-
-def process_garmin_export(upload="Y"):
-    """
-    Legacy function for backward compatibility.
-    This maintains the original interface while using the new pipeline.
-    """
-    if upload == "Y":
-        return full_garmin_pipeline(auto_full=True)
-    else:
-        return create_garmin_files()
 
 
 def full_garmin_pipeline(auto_full=False, auto_process_only=False):
@@ -1007,19 +1004,19 @@ def process_individual_data_type(data_type):
 
     try:
         if data_type == 'activities':
-            activity_path = 'files/exports/garmin_exports/DI_CONNECT/DI-Connect-Fitness/valentin.herinckx@gmail.com_0_summarizedActivities.json'
-            if os.path.exists(activity_path):
-                df = activity_summary_extract(activity_path)
+            activity_dir = 'files/exports/garmin_exports/DI_CONNECT/DI-Connect-Fitness'
+            if glob.glob(os.path.join(activity_dir, '*_summarizedActivities.json')):
+                df = activity_summary_extract(activity_dir)
                 return not df.empty
             else:
-                log.error(f"File not found: {activity_path}")
+                log.error(f"No activity summary files found in {activity_dir}")
                 return False
 
         elif data_type == 'splits':
             # First need to load activities
-            activity_path = 'files/exports/garmin_exports/DI_CONNECT/DI-Connect-Fitness/valentin.herinckx@gmail.com_0_summarizedActivities.json'
-            if os.path.exists(activity_path):
-                df = activity_summary_extract(activity_path)
+            activity_dir = 'files/exports/garmin_exports/DI_CONNECT/DI-Connect-Fitness'
+            if glob.glob(os.path.join(activity_dir, '*_summarizedActivities.json')):
+                df = activity_summary_extract(activity_dir)
                 if not df.empty:
                     splits_df = activity_splits_extract(df)
                     return not splits_df.empty
@@ -1045,7 +1042,9 @@ def process_individual_data_type(data_type):
 
 
 if __name__ == "__main__":
-    # Allow running this file directly
+    # Allow running this file directly — default to DEBUG (highest) verbosity when run standalone
+    log.set_verbosity(Verbosity.DEBUG)
+
     log.info("⌚ Garmin Processing Tool")
     log.info("This tool helps you download, process, and upload Garmin data.")
 

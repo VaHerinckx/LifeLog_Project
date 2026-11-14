@@ -67,6 +67,8 @@ def get_artist_info(token, artist_names, artists_work_file):
         # Use lowercase for case-insensitive lookup
         dict_artists[str(row['artist_name']).lower()] = dict_info_artists
 
+    total_new_artists = len([a for a in artist_names if str(a).lower() not in dict_artists])
+
     for artist_name in artist_names:
         # Case-insensitive lookup using lowercase
         if str(artist_name).lower() in dict_artists.keys():
@@ -74,6 +76,8 @@ def get_artist_info(token, artist_names, artists_work_file):
         else:
             count += 1
             log.progress(f"New artist {count}: {artist_name}")
+            if count % 10 == 0 or count == total_new_artists:
+                log.normal(f"Fetched {count}/{total_new_artists} new artists from Spotify...")
             dict_info_artists = {}
 
             try:

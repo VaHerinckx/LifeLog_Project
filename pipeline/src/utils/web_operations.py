@@ -14,7 +14,7 @@ def prompt_user_download_status(data_source_name):
     return response.upper() == 'Y'
 
 
-def prompt_user_request_status(data_source_name):
-    """Prompts user if the data request was submitted (for sources that send data later)"""
-    response = input(f"Was {data_source_name} data requested? (Y/N) ")
+def prompt_user_data_ready_status(data_source_name):
+    """Prompts user for sources where the export arrives later by email (not immediately downloadable)"""
+    response = input(f"Do you already have a completed {data_source_name} export ready to import? (Y/N) ")
     return response.upper() == 'Y'

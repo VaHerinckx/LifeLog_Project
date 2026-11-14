@@ -20,6 +20,14 @@ GOOGLE_BOOKS_API = 'https://www.googleapis.com/books/v1/volumes'
 OPEN_LIBRARY_AUTHOR_API = 'https://openlibrary.org/search/authors.json'
 OPEN_LIBRARY_AUTHOR_PHOTO_URL = 'https://covers.openlibrary.org/a/olid/{}-L.jpg'
 API_DELAY_SECONDS = 1.0
+MAX_RATE_LIMIT_RETRIES = 4
+RATE_LIMIT_BACKOFF_SECONDS = 5
+RATE_LIMITED = object()  # sentinel: distinguishes "still rate limited" from "no synopsis found"
+
+# Circuit breaker: once the retry loop gives up once, Google Books is almost certainly
+# still rate-limited for every other book in this run too. Skip straight to a single
+# no-backoff probe per lookup instead of re-running the full 75s retry chain each time.
+_google_books_rate_limited = False
 from src.utils.logger import log
 
 
@@ -46,33 +54,72 @@ def save_enrichment_cache(cache):
 
 
 def fetch_google_books_synopsis(identifier, search_type='isbn'):
-    """Fetch book synopsis from Google Books API."""
-    try:
-        if search_type in ('isbn', 'isbn10'):
-            query = f'isbn:{identifier}'
-        else:
-            query = identifier
+    """Fetch book synopsis from Google Books API. Retries with backoff on rate limiting (429).
 
-        params = {'q': query, 'maxResults': 1}
-        response = requests.get(GOOGLE_BOOKS_API, params=params, timeout=10)
-        response.raise_for_status()
+    Once the retry loop below has given up once in this run, the circuit breaker
+    (_google_books_rate_limited) trips and every later call here does a single
+    no-backoff probe instead — the API is almost certainly still rate-limited, so
+    paying the full 75s retry chain again for every remaining book is pure waste.
+    """
+    global _google_books_rate_limited
 
-        data = response.json()
-        if data.get('totalItems', 0) == 0:
+    if search_type in ('isbn', 'isbn10'):
+        query = f'isbn:{identifier}'
+    else:
+        query = identifier
+
+    params = {'q': query, 'maxResults': 1}
+
+    if _google_books_rate_limited:
+        try:
+            response = requests.get(GOOGLE_BOOKS_API, params=params, timeout=10)
+            if response.status_code == 429:
+                log.info("Google Books API still rate limited, skipping")
+                return RATE_LIMITED
+            response.raise_for_status()
+            _google_books_rate_limited = False
+            log.normal("Google Books API recovered — resuming normal lookups")
+        except requests.RequestException as e:
+            log.info(f"Google Books API error: {e}")
             return None
-
-        items = data.get('items', [])
-        if not items:
+        except Exception as e:
+            log.info(f"Error fetching Google Books data: {e}")
             return None
+    else:
+        for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+            try:
+                response = requests.get(GOOGLE_BOOKS_API, params=params, timeout=10)
 
-        return items[0].get('volumeInfo', {}).get('description')
+                if response.status_code == 429:
+                    if attempt < MAX_RATE_LIMIT_RETRIES:
+                        wait = RATE_LIMIT_BACKOFF_SECONDS * (2 ** attempt)
+                        log.warning(f"Google Books API rate limited, retrying in {wait}s...")
+                        time.sleep(wait)
+                        continue
+                    log.warning("Google Books API rate limited, giving up after retries")
+                    log.warning("Will skip retries for remaining books this run — probing once per lookup instead")
+                    _google_books_rate_limited = True
+                    return RATE_LIMITED
 
-    except requests.RequestException as e:
-        log.warning(f"Google Books API error: {e}")
+                response.raise_for_status()
+                break
+
+            except requests.RequestException as e:
+                log.warning(f"Google Books API error: {e}")
+                return None
+            except Exception as e:
+                log.warning(f"Error fetching Google Books data: {e}")
+                return None
+
+    data = response.json()
+    if data.get('totalItems', 0) == 0:
         return None
-    except Exception as e:
-        log.warning(f"Error fetching Google Books data: {e}")
+
+    items = data.get('items', [])
+    if not items:
         return None
+
+    return items[0].get('volumeInfo', {}).get('description')
 
 
 def fetch_open_library_author_photo(author_name):
@@ -141,23 +188,33 @@ def enrich_book(isbn13=None, isbn10=None, title=None, author=None, cache=None):
 
     synopsis = None
     source = None
+    was_rate_limited = False
 
     if isbn13:
         synopsis = fetch_google_books_synopsis(isbn13, search_type='isbn')
-        if synopsis:
+        if synopsis is RATE_LIMITED:
+            was_rate_limited = True
+            synopsis = None
+        elif synopsis:
             source = 'isbn13'
 
     if not synopsis and isbn10:
         time.sleep(API_DELAY_SECONDS)
         synopsis = fetch_google_books_synopsis(isbn10, search_type='isbn10')
-        if synopsis:
+        if synopsis is RATE_LIMITED:
+            was_rate_limited = True
+            synopsis = None
+        elif synopsis:
             source = 'isbn10'
 
     if not synopsis and title and author:
         time.sleep(API_DELAY_SECONDS)
         fuzzy_query = f'intitle:{title} inauthor:{author}'
         synopsis = fetch_google_books_synopsis(fuzzy_query, search_type='fuzzy')
-        if synopsis:
+        if synopsis is RATE_LIMITED:
+            was_rate_limited = True
+            synopsis = None
+        elif synopsis:
             source = 'fuzzy'
             log.progress(f"Used fuzzy match for '{title}'by {author}")
 
@@ -171,8 +228,12 @@ def enrich_book(isbn13=None, isbn10=None, title=None, author=None, cache=None):
         'source': source
     }
 
-    cache[cache_key] = result
-    save_enrichment_cache(cache)
+    if was_rate_limited and not synopsis:
+        # Don't poison the cache with a permanent "no synopsis" — retry on next run instead
+        log.warning(f"Skipping cache write for '{title}' due to unresolved rate limiting")
+    else:
+        cache[cache_key] = result
+        save_enrichment_cache(cache)
 
     return {
         'synopsis': synopsis,
@@ -1167,9 +1228,12 @@ def full_books_pipeline(auto_full=False, auto_process_only=False, merge_only=Fal
 
         choice = input("\nEnter your choice (1-4): ").strip()
 
-    success = False
+    if not merge_only:
+        success = False
 
-    if choice == "1":
+    if merge_only:
+        pass  # success already computed in the merge_only branch above
+    elif choice == "1":
         log.milestone("\n Starting full books pipeline...")
 
         # ============================================================

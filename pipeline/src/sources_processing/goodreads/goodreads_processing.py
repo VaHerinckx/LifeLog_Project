@@ -395,7 +395,7 @@ def scrape_missing_reading_dates(books_needing_dates):
     chrome_options.add_argument("--disable-dev-shm-usage")
     chrome_options.add_argument("--user-data-dir=/Users/valen/chrome_goodreads_profile")
 
-    driver = uc.Chrome(options=chrome_options, version_main=147)
+    driver = uc.Chrome(options=chrome_options)
     scraped_data = {}
 
     try:
@@ -791,14 +791,6 @@ def create_goodreads_file():
         return False
 
 
-
-
-def process_goodreads_export(upload="Y"):
-    """Legacy function for backward compatibility"""
-    if upload == "Y":
-        return full_goodreads_pipeline(auto_full=True)
-    else:
-        return create_goodreads_file()
 
 
 def full_goodreads_pipeline(auto_full=False, auto_process_only=False):
