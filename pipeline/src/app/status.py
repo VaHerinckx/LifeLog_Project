@@ -53,7 +53,7 @@ def _source_status(key, saved, runs):
     return {
         'key': key, 'name': source['name'], 'type': source['type'],
         'has_url': 'url' in source, 'instructions': source.get('instructions', []),
-        'note': source.get('note'), 'uses_location': bool(source.get('uses_location')),
+        'note': source.get('note'), 'email': source.get('email'), 'uses_location': bool(source.get('uses_location')), 'occasional': bool(source.get('occasional')),
         'topics': topics_using(key),
         'imported_at': imported,
         'processed_at': entry.get('processed_at') or runs.get(source['tracking']),

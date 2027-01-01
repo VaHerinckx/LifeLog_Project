@@ -30,6 +30,8 @@ function icon(topic) {
   svg.append(use);
   return svg;
 }
+// Sources asked for when a whole topic is updated or selected
+const regular = topic => topic.sources.filter(key => !status.sources[key].occasional);
 const topicOf = key => status.topics.find(t => t.sources.includes(key))?.key || 'other';
 const button = (text, onclick, className = '', disabled = false) =>
   h('button', { type: 'button', className, onclick, disabled }, text);
@@ -87,6 +89,7 @@ function sourceRow(key, topicKey) {
     h('input', { type: 'checkbox', id, checked: selected.has(key), onchange: event => toggle([key], event.target.checked) }),
     h('label', { htmlFor: id }, source.name),
     h('div', { className: 'detail small muted' }, h('span', { className: 'chip' }, TYPE[source.type]), imported,
+      source.occasional && ', full history, only needed now and then',
       shared.length > 0 && ` (also used by ${names(shared)})`,
       source.requested_at && h('div', { className: 'warn' }, `Export requested on ${day(source.requested_at)}`),
       source.needs_reprocessing && h('div', { className: 'warn' }, 'Your corrections are not applied yet')),
@@ -102,13 +105,13 @@ function renderTopics() {
   if (!status) return;
   const focused = document.activeElement?.id;
   $('topics').replaceChildren(...status.topics.map(topic => {
-    const all = topic.sources.every(s => selected.has(s));
+    const all = regular(topic).every(s => selected.has(s));
     return h('article', { className: 'card topic', 'data-topic': topic.key },
       h('div', { className: 'topic-head' },
         h('label', {},
           h('input', { type: 'checkbox', id: `topic-${topic.key}`, checked: all,
             indeterminate: !all && topic.sources.some(s => selected.has(s)),
-            onchange: event => toggle(topic.sources, event.target.checked) }),
+            onchange: event => toggle(event.target.checked ? regular(topic) : topic.sources, event.target.checked) }),
           icon(topic.key), h('h2', {}, topic.name)),
         h('div', { className: 'topic-date' },
           topic.data_date ? `Data up to ${day(topic.data_date)}` : 'No data yet',
@@ -117,8 +120,8 @@ function renderTopics() {
             topic.uploaded_at ? `Uploaded ${day(topic.uploaded_at)}` : 'Never uploaded',
             topic.not_uploaded && h('span', { className: 'warn' }, ', newer version not uploaded'))),
         h('div', { className: 'actions' },
-          button(topic.sources.length > 1 ? 'Update all' : 'Update', () => startUpdate(topic.sources, topic.name), 'tinted', busy()),
-          button('Process only', () => run({ title: `${topic.name}: process only`, sources: topic.sources, topics: [topic.key], upload: false }), '', busy()),
+          button(regular(topic).length > 1 ? 'Update all' : 'Update', () => startUpdate(regular(topic), topic.name), 'tinted', busy()),
+          button('Process only', () => run({ title: `${topic.name}: process only`, sources: regular(topic), topics: [topic.key], upload: false }), '', busy()),
           button('Upload only', () => run({ title: `${topic.name}: upload only`, sources: [], topics: [topic.key] }), '', busy()))),
       topic.sources.map(key => sourceRow(key, topic.key)));
   }),
@@ -191,6 +194,25 @@ async function nextSource() {
 
 const skipButton = key => act('Skip, use existing data', () => { wizard.sources.add(key); return nextSource(); });
 
+// Ready-made request: every part can be edited, copied, or opened in the mail app.
+function emailForm(email) {
+  const field = (label, tag, value) => {
+    const input = h(tag, { value, 'aria-label': label, ...(tag === 'input' ? { type: 'text' } : { rows: 11 }) });
+    const copy = button('Copy', async () => {
+      try { await navigator.clipboard.writeText(input.value); copy.textContent = 'Copied'; }
+      catch { input.select(); copy.textContent = 'Press Cmd+C'; }
+      setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+    });
+    return { input, row: h('div', { className: 'mail-field' }, h('div', { className: 'small muted' }, label), copy, input) };
+  };
+  const to = field('To', 'input', email.to), subject = field('Subject', 'input', email.subject), body = field('Message', 'textarea', email.body);
+  return h('div', { className: 'box' }, to.row, subject.row, body.row,
+    button('Open in my mail app', () => {
+      location.href = `mailto:${encodeURIComponent(to.input.value.trim()).replace('%40', '@')}`
+        + `?subject=${encodeURIComponent(subject.input.value)}&body=${encodeURIComponent(body.input.value.replace(/\n/g, '\r\n'))}`;
+    }));
+}
+
 async function getExport(key) {
   const source = status.sources[key];
   const isEmail = source.type === 'email';
@@ -199,6 +221,7 @@ async function getExport(key) {
     : source.type === 'phone' ? 'On your phone:' : 'To request your data:';
   show(source.name, [
     h('p', {}, intro), h('ol', {}, source.instructions.map(text => h('li', {}, text))),
+    source.email && emailForm(source.email),
     source.note && h('p', { className: 'small muted' }, source.note),
     h('p', {}, h('strong', {}, isEmail ? 'Did you request the export?' : 'Is it done?')),
   ], [
@@ -370,12 +393,13 @@ function renderJob() {
 /* ---------- Edit names and covers ---------- */
 
 function openTab(name, card) {
-  for (const tab of ['topics', 'fixes']) {
+  for (const tab of ['topics', 'fixes', 'phone']) {
     $(tab).hidden = tab !== name;
     name === tab ? $(`tab-${tab}`).setAttribute('aria-current', 'page') : $(`tab-${tab}`).removeAttribute('aria-current');
   }
   renderTopics();
   window.scrollTo(0, 0);
+  if (name === 'phone') loadPhone();
   if (name === 'fixes') {
     renderFixes();
     if (card) $('apply').after($(card));  // the section asked for comes first
@@ -492,7 +516,87 @@ function renderFixes() {
   guarded(async () => { try { await loadPlaces(''); } catch (error) { places.replaceChildren(); throw error; } })();
 }
 
+/* ---------- Phone app ---------- */
+
+let phone = null;
+
+const loadPhone = guarded(async () => {
+  const next = await api('/api/phone');
+  if (JSON.stringify(next) === JSON.stringify(phone) && $('phone').childElementCount) return;
+  phone = next;
+  renderPhone();
+});
+
+const moment = text => new Date(text.replace(' ', 'T')).toLocaleString('en-GB',
+  { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+const timeLeft = hours => hours >= 48 ? `${Math.floor(hours / 24)} days left` : hours >= 1 ? `${hours} h left` : 'less than 1 h left';
+
+function renderPhone() {
+  const { expires_at: end, hours_left: hours, iphone } = phone;
+  const expired = end && hours < 0;
+
+  $('phone-alert').hidden = !(end && hours < 24);
+  $('phone-alert').replaceChildren(h('article', { className: 'card pad notice' },
+    h('p', {}, expired ? `The LifeLog app on your phone stopped working on ${end && moment(end)}.`
+      : `The LifeLog app on your phone stops working on ${end && moment(end)}.`),
+    button('Show me how to reinstall it', () => openTab('phone'), 'primary')));
+
+  const pill = (text, kind) => h('span', { className: `pill ${kind}` }, text);
+  const enoughSpace = phone.free_gb >= phone.space_needed_gb;
+  const focused = document.activeElement?.id;
+
+  $('phone').replaceChildren(
+    h('article', { className: 'card topic pad', 'data-topic': 'phone' },
+      h('h2', {}, icon('phone'), 'LifeLog on your iPhone'),
+      !end ? h('p', {}, 'The app has not been built on this Mac yet.')
+        : h('p', {}, h('strong', {}, `${expired ? 'Stopped working on' : 'Works until'} ${moment(end)}`), ' ',
+          pill(expired ? 'Expired' : timeLeft(hours), expired ? 'bad' : hours < 48 ? 'warn' : 'good')),
+      h('p', { className: 'small muted' }, 'With a free Apple account, an installed app only works for 7 days. ',
+        expired ? 'Reinstalling gives you 7 new days.'
+          : 'Reinstalling before the end date keeps that same date, so wait until it has passed, unless you want a newer version of the app.',
+        end && ' The date is that of the version last built on this Mac.')),
+    h('article', { className: 'card topic pad', 'data-topic': 'phone' },
+      h('h2', {}, 'Reinstall the app'),
+      h('ol', { className: 'guide' },
+        h('li', {}, h('strong', {}, 'Connect your iPhone to this Mac with a cable and unlock it'), ' ',
+          !iphone ? pill('Not connected', 'warn') : iphone.developer_mode ? pill('Connected', 'good') : pill('Developer Mode is off', 'warn'),
+          h('p', { className: 'small muted' }, iphone && !iphone.developer_mode
+            ? 'On the iPhone: Settings > Privacy & Security > Developer Mode, turn it on and restart the phone.'
+            : 'If the phone asks whether to trust this computer, tap Trust and enter your code. This page notices the phone by itself.')),
+        h('li', {}, h('strong', {}, 'Check the free space on this Mac'), ' ',
+          pill(`${phone.free_gb} GB free`, enoughSpace ? 'good' : 'warn'),
+          h('p', { className: 'small muted' }, enoughSpace ? 'That is enough.'
+            : `A full build needs about ${phone.space_needed_gb} GB. With less it can still work if little changed since the last build.`
+              + (phone.has_old_ios_files ? ' To free up space, open the folder below and delete the iOS versions your phone no longer uses. Keep the newest one.' : '')),
+          !enoughSpace && phone.has_old_ios_files &&
+            button('Show old iOS files', guarded(() => api('/api/phone/space', {})))),
+        h('li', {}, h('strong', {}, 'Start the install'),
+          h('p', { className: 'small muted' }, 'A Terminal window opens and does the rest in a few minutes. Keep the phone connected and unlocked until it says Installed. Do not delete the old app first.'),
+          h('button', { type: 'button', id: 'install', className: 'primary', disabled: !iphone || !iphone.developer_mode || busy(),
+            onclick: guarded(() => api('/api/phone/install', {})) }, 'Start the install')),
+        h('li', {}, h('strong', {}, 'Open LifeLog on your iPhone'),
+          h('p', { className: 'small muted' }, 'If it says Untrusted Developer: Settings > General > VPN & Device Management, tap your Apple ID, then Trust. The phone needs internet for this.')))),
+    h('article', { className: 'card topic pad', 'data-topic': 'phone' },
+      h('h2', {}, 'If it does not work'),
+      h('dl', { className: 'problems' },
+        h('dt', {}, 'The phone stays on Not connected'),
+        h('dd', {}, 'Unlock it, unplug it and plug it in again. If that does not help, restart the phone.'),
+        h('dt', {}, 'Xcode is signed out'),
+        h('dd', {}, 'Open Xcode > Settings > Accounts, sign in with your Apple ID, then start the install again.'),
+        h('dt', {}, 'The build fails after an iOS or Xcode update'),
+        h('dd', {}, 'Open Xcode once with the phone connected, let it finish preparing the phone, then start the install again.'),
+        h('dt', {}, 'Anything else'),
+        h('dd', {}, 'The Terminal window shows what Xcode said and where the full log is.'))));
+  if (focused === 'install') $('install').focus();
+}
+
+// Notices by itself when the phone is plugged in
+setInterval(() => { if (!$('phone').hidden && !document.hidden) loadPhone(); }, 4000);
+
 /* ---------- Start ---------- */
+
+$('tab-phone').onclick = () => { if (status) openTab('phone'); };
+loadPhone();
 
 $('today').textContent = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 $('tab-topics').onclick = () => openTab('topics');

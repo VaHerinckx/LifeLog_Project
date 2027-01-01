@@ -12,7 +12,7 @@ import urllib.request
 
 from flask import Flask, jsonify, request, send_from_directory
 
-from src.app import fixit, status
+from src.app import fixit, phone, status
 from src.app.jobs import JobManager, JobRunning
 from src.orchestration import importer, state
 from src.orchestration.planner import build_plan
@@ -32,7 +32,12 @@ def open_in_browser(url):
         subprocess.run(['open', url], check=True)
 
 
-def create_app(port=PORT, open_url=open_in_browser):
+def open_on_mac(path):
+    """Opens a folder in Finder, or a .command file in Terminal."""
+    subprocess.run(['open', path], check=True)
+
+
+def create_app(port=PORT, open_url=open_in_browser, open_path=open_on_mac):
     app = Flask(__name__, static_folder=None)
     jobs = JobManager()
     app.extensions['jobs'] = jobs
@@ -122,6 +127,22 @@ def create_app(port=PORT, open_url=open_in_browser):
     @app.post('/api/job/stop')
     def stop():
         jobs.kill() if request.get_json().get('now') else jobs.stop_after_step()
+        return jsonify(ok=True)
+
+    @app.get('/api/phone')
+    def phone_status():
+        return jsonify(phone.overview())
+
+    @app.post('/api/phone/install')
+    def install_phone_app():
+        if jobs.running():
+            raise JobRunning('Wait for the current run to finish before installing the app')
+        open_path(phone.INSTALL_SCRIPT)
+        return jsonify(ok=True)
+
+    @app.post('/api/phone/space')
+    def show_old_ios_files():
+        open_path(phone.OLD_IOS_FILES)
         return jsonify(ok=True)
 
     @app.get('/api/fix/<kind>')

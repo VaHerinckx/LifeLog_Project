@@ -1,10 +1,13 @@
 import json
+import os
+import plistlib
 import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 
-from src.app import fixit, jobs, server
+from src.app import fixit, jobs, phone, server
 from src.orchestration import importer
 
 HOST = {'base_url': 'http://127.0.0.1:8765'}
@@ -120,3 +123,45 @@ def test_podcast_is_named(client, workspace):
     assert post(client, '/api/fix/podcasts', podcast_id='b', name='B', genre='News').status_code == 200
     assert module.load_pending_podcasts() == []
     assert list(pd.read_excel(module.PODCAST_MAPPING_FILE)['podcast_name']) == ['A', 'B']
+
+
+def test_phone_actions_open_fixed_paths_only(workspace):
+    opened = []
+    client = server.create_app(open_path=opened.append).test_client()
+    assert post(client, '/api/phone/install', target='/evil').status_code == 200
+    assert post(client, '/api/phone/space', target='/evil').status_code == 200
+    assert opened == [phone.INSTALL_SCRIPT, phone.OLD_IOS_FILES]
+    assert os.access(phone.INSTALL_SCRIPT, os.X_OK)
+
+
+def test_phone_expiry_comes_from_the_newest_build(workspace, monkeypatch):
+    monkeypatch.setattr(phone, 'XCODE', str(workspace))
+    assert phone.expires_at() is None
+    for number, (kind, end) in enumerate([('Debug', datetime(2027, 1, 20)), ('Release', datetime(2027, 1, 6, 19, 42))]):
+        path = workspace / f'DerivedData/LifeLog-x/Build/Products/{kind}-iphoneos/LifeLog.app/embedded.mobileprovision'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'\x30\x82binary' + plistlib.dumps({'ExpirationDate': end}) + b'\x00more')
+        os.utime(path, (number, number))
+    assert phone.expires_at() == datetime(2027, 1, 6, 19, 42, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize('link, found', [
+    ({'transportType': 'wired', 'tunnelState': 'disconnected'}, True),
+    ({'transportType': 'wired', 'tunnelState': 'unavailable'}, False),
+    ({'transportType': 'localNetwork', 'tunnelState': 'connected'}, False),
+])
+def test_only_an_iphone_on_a_cable_counts(monkeypatch, link, found):
+    def devicectl(command, **kwargs):
+        with open(command[-1], 'w') as f:
+            json.dump({'result': {'devices': [{
+                'connectionProperties': link, 'hardwareProperties': {'deviceType': 'iPhone'},
+                'deviceProperties': {'developerModeStatus': 'enabled'}}]}}, f)
+    monkeypatch.setattr(phone.subprocess, 'run', devicectl)
+    assert phone.connected_iphone() == ({'developer_mode': True} if found else None)
+
+
+def test_pocket_casts_request_is_ready_to_send(client):
+    sources = client.get('/api/status', **HOST).get_json()['sources']
+    assert sources['pocket_casts']['email']['to'] == 'support@pocketcasts.com'
+    assert sources['pocket_casts']['email']['subject'] and sources['pocket_casts']['email']['body']
+    assert sources['garmin']['email'] is None
