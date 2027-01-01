@@ -453,8 +453,8 @@ def time_difference_correction(df: pd.DataFrame, timestamp_column: str, source_t
     # This is O(n log n) instead of O(n*m)
     log.progress("Using optimized merge for timezone matching...")
 
-    # Save original index to preserve row order for final result
-    result_df['_original_index'] = result_df.index
+    # Save the row positions to restore the order at the end (the index may be unsorted or repeated)
+    result_df['_original_index'] = range(len(result_df))
 
     # Ensure both dataframes are sorted by timestamp
     result_df_sorted = result_df.sort_values('temp_utc_timestamp').reset_index(drop=True)
