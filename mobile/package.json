@@ -45,5 +45,12 @@
     "backend": "node ../website/server.js",
     "dev:all": "concurrently -n backend,metro -c blue,magenta \"npm run backend\" \"npm run start\""
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "postcss": "^8.5.23",
+    "ws@^7": "^7.5.16",
+    "react-native-worklets": {
+      "semver": "^7.8.6"
+    }
+  }
 }
