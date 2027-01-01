@@ -66,6 +66,9 @@ def guide_source(key):
             log.prompt(f"Opened in your browser: {source['url']}")
         for number, text in enumerate(source['instructions'], 1):
             log.prompt(f'  {number}. {text}')
+        if 'email' in source:
+            email = source['email']
+            log.prompt(f"\nTo: {email['to']}\nSubject: {email['subject']}\n\n{email['body']}")
         if source['type'] == EMAIL:
             if ask('Did you request it? (y/n)', 'yn') == 'y':
                 state.update('sources', key, requested_at=state.now())
@@ -97,6 +100,10 @@ def plan_update(sources, upload):
     return build_plan(kept, imports=imports, fetch=True, upload=upload)
 
 
+def regular_sources(topic):
+    return [s for s in TOPICS[topic]['sources'] if not SOURCES[s].get('occasional')]
+
+
 def choose_interactively():
     """Returns (sources, topics, action) or None to quit."""
     log.header('LIFELOG PIPELINE')
@@ -118,6 +125,8 @@ def choose_interactively():
             pass
         log.prompt(f'Enter numbers from 1 to {len(options)}')
     chosen = [options[n - 1] for n in numbers]
+    if answer == 'all':
+        chosen = [(t, s) for t, s in chosen if s in regular_sources(t)]
     letter = ask('(u)pdate with new data, (p)rocess existing data, or up(l)oad only?', 'upl')
     return ({s for _, s in chosen}, {t for t, _ in chosen}, {'u': 'update', 'p': 'process', 'l': 'upload'}[letter])
 
@@ -126,7 +135,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--topic', choices=TOPICS, action='append', default=[])
     parser.add_argument('--source', choices=SOURCES, action='append', default=[],
-                        help='only this source (default: all sources of the topic)')
+                        help='only this source (default: all regular sources of the topic)')
     parser.add_argument('--action', choices=ACTIONS)
     parser.add_argument('--no-upload', action='store_true', help='with update: do not upload to Google Drive')
     group = parser.add_mutually_exclusive_group()
@@ -153,7 +162,7 @@ def main():
                       else Verbosity.DEBUG if args.debug else Verbosity.NORMAL)
 
     if args.action:
-        sources = set(args.source) or {s for t in args.topic for s in TOPICS[t]['sources']}
+        sources = set(args.source) or {s for t in args.topic for s in regular_sources(t)}
         topics, action = set(args.topic) or set(affected_topics(sources)), args.action
     else:
         choice = choose_interactively()

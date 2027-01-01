@@ -18,7 +18,23 @@ LOCAL = 'local'      # file maintained by hand on this Mac
 
 AIRDROP = 'Send the file to this Mac (AirDrop works) and make sure it ends up in Downloads'
 
-# Listed in the order in which sources must be processed
+POCKET_CASTS_EMAIL = {
+    'to': 'support@pocketcasts.com',
+    'subject': 'GDPR request: copy of my personal data',
+    'body': """Hello,
+
+Under articles 15 and 20 of the GDPR, I would like to receive a copy of the personal data linked to my Pocket Casts account, in a machine-readable format.
+
+Please include my full listening history (episodes played, dates and time listened), my podcast subscriptions and my listening statistics.
+
+I am writing from the email address of my Pocket Casts account. Please let me know if you need anything else to confirm my identity.
+
+Thank you in advance,
+""",
+}
+
+# Listed in the order in which sources must be processed.
+# 'occasional' sources are left out when a whole topic is updated; they have their own button.
 SOURCES = {
     'google_maps': {
         'name': 'Google Maps', 'type': PHONE,
@@ -37,18 +53,34 @@ SOURCES = {
         'instructions': ['Edit files/work_files/GMT_timediff.xlsx, then save and close it'],
         'tracking': 'source_manual_location',
     },
-    'lastfm': {
-        'name': 'Last.fm', 'type': API,
-        'fetch': f'{SP}.lastfm.lastfm_processing:download_lastfm_data',
-        'process': [f'{SP}.lastfm.lastfm_processing:create_lastfm_file'],
+    'spotify': {
+        'name': 'Spotify', 'type': EMAIL,
+        'url': 'https://www.spotify.com/account/privacy/',
+        'process': [f'{SP}.spotify.spotify_processing:create_spotify_file'],
+        'instructions': [
+            'Scroll to "Download your data"',
+            'Untick "Account data" and tick "Extended streaming history"',
+            'Click "Request data", then confirm in the email Spotify sends you',
+            'Wait for the second email, which can take up to 30 days',
+            'Download the zip to Downloads',
+        ],
+        'note': 'Your full history. ListenBrainz adds new plays by itself, so you rarely need this.',
+        'occasional': True,
         'uses_location': True,
-        'tracking': 'source_lastfm',
+        'tracking': 'source_spotify',
+    },
+    'listenbrainz': {
+        'name': 'ListenBrainz', 'type': API,
+        'fetch': f'{SP}.listenbrainz.listenbrainz_processing:download_listenbrainz_data',
+        'process': [f'{SP}.listenbrainz.listenbrainz_processing:create_listenbrainz_file'],
+        'uses_location': True,
+        'tracking': 'source_listenbrainz',
     },
     'pocket_casts': {
-        'name': 'Pocket Casts', 'type': EMAIL,
+        'name': 'Pocket Casts', 'type': EMAIL, 'email': POCKET_CASTS_EMAIL,
         'process': [f'{SP}.pocket_casts.pocket_casts_processing:create_pocket_casts_file'],
         'instructions': [
-            'Ask Pocket Casts support for a copy of your data (GDPR request)',
+            'Send the email below from the address of your Pocket Casts account, with your name at the end',
             'Wait for their email, usually 1 to 3 days',
             'Download the zip (data_export.zip) to Downloads',
         ],
@@ -177,7 +209,7 @@ TOPICS = {
         'date': ('files/website_files/reading/reading_page_sessions.csv', 'timestamp'),
     },
     'music': {
-        'name': 'Music', 'sources': ['lastfm'],
+        'name': 'Music', 'sources': ['listenbrainz', 'spotify'],
         'create': f'{TP}.music.music_processing:create_music_file',
         'upload': f'{TP}.music.music_processing:upload_music_results',
         'date': ('files/website_files/music/music_page_data.csv', 'timestamp'),

@@ -28,7 +28,7 @@ def test_location_topic_is_built_before_everything_that_reads_it():
     location = plan.index('create:location')
     assert plan.index('process:google_maps') < location
     assert plan.index('process:manual_location') < location
-    for later in ('lastfm', 'pocket_casts', 'garmin', 'offscreen', 'meteostat'):
+    for later in ('listenbrainz', 'pocket_casts', 'garmin', 'offscreen', 'meteostat'):
         assert location < plan.index(f'process:{later}')
     assert location < plan.index('create:health')
     assert plan.index('process:goodreads') < plan.index('process:kindle')
@@ -56,9 +56,9 @@ def test_process_only_and_upload_only():
     assert ids(build_plan(topics=['finance'])) == ['drive:check', 'upload:finance', 'maintenance:website']
 
 
-def test_lastfm_is_fetched_only_when_updating():
-    assert 'fetch:lastfm' in ids(build_plan(['lastfm'], fetch=True))
-    assert 'fetch:lastfm' not in ids(build_plan(['lastfm']))
+def test_listenbrainz_is_fetched_only_when_updating():
+    assert 'fetch:listenbrainz' in ids(build_plan(['listenbrainz'], fetch=True))
+    assert 'fetch:listenbrainz' not in ids(build_plan(['listenbrainz']))
 
 
 def test_maintenance_runs_once():

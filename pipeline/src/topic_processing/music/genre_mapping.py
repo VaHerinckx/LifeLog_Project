@@ -23,7 +23,7 @@ sys.path.append(project_root)
 
 # Global variable to store loaded mappings
 GENRE_MAPPING = {}
-MAPPING_FILE = os.path.join(project_root, 'files', 'work_files', 'lastfm_work_files', 'genre_mapping.csv')
+MAPPING_FILE = os.path.join(project_root, 'files', 'work_files', 'music_work_files', 'genre_mapping.csv')
 from src.utils.logger import log
 
 
@@ -186,7 +186,7 @@ def analyze_unmapped_genres(df, top_n=50):
         first_genre = genre_counts.index[0]
         log.info(f"{first_genre}|[Category]")
 
-    log.info("\nAfter you provide the mappings, append them to files/work_files/lastfm_work_files/genre_mapping.csv")
+    log.info("\nAfter you provide the mappings, append them to files/work_files/music_work_files/genre_mapping.csv")
     log.info("━"*60)
     log.blank()
 

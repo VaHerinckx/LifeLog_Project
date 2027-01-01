@@ -56,3 +56,17 @@ def test_interrupted_fetch_saves_nothing(processor, workspace, monkeypatch, caps
 def test_api_error_is_a_failure(processor, monkeypatch):
     serve(monkeypatch, lambda number: {'error': 10, 'message': 'Invalid key'})
     assert processor.fetch_tracks_since_timestamp() is False
+
+
+def test_paid_api_is_explained_without_retrying(processor, workspace, monkeypatch, capsys):
+    asked = []
+    serve(monkeypatch, lambda number: asked.append(number) or {'error': 33, 'message': 'Pro Required'})
+    assert processor.fetch_tracks_since_timestamp() is False
+    assert asked == [1] and 'Pro subscription' in capsys.readouterr().out and export(workspace) is None
+
+
+def test_busy_api_is_tried_again(processor, workspace, monkeypatch):
+    answers = [{'error': 29, 'message': 'Rate limit exceeded'}, page(1, 1)]
+    serve(monkeypatch, lambda number: answers.pop(0))
+    assert processor.fetch_tracks_since_timestamp()
+    assert 'Track 1' in export(workspace)

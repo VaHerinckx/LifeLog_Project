@@ -2,8 +2,9 @@
 Music Topic Coordinator
 
 This module coordinates music data from multiple sources:
-1. Last.fm (real-time listening history via API)
-2. Spotify legacy (historical 2013-2023 JSON exports)
+1. Spotify (full history, from the "Extended streaming history" export)
+2. Last.fm (fills the time between that export and ListenBrainz, until a newer export covers it)
+3. ListenBrainz (everything since, via API)
 
 Enriches with Spotify API metadata (artist/track info, genres, audio features).
 Generates website-optimized files with listening statistics.
@@ -29,10 +30,21 @@ from src.utils.drive_operations import upload_multiple_files, verify_drive_conne
 from src.utils.spotify_api_utils import spotify_authentication, get_artist_info, get_track_info
 from src.topic_processing.music.genre_mapping import get_simplified_genre
 from src.topic_processing.website_maintenance.website_maintenance_processing import full_website_maintenance_pipeline
-from src.sources_processing.lastfm.lastfm_processing import full_lastfm_pipeline
+from src.sources_processing.listenbrainz.listenbrainz_processing import full_listenbrainz_pipeline
 
 load_dotenv()
 from src.utils.logger import log
+
+# In order of priority: a source only adds what was played after the end of the previous ones
+SOURCE_FILES = [
+    ('Spotify', 'files/source_processed_files/spotify/spotify_processed.csv'),
+    ('Last.fm', 'files/source_processed_files/lastfm/lastfm_processed.csv'),
+    ('ListenBrainz', 'files/source_processed_files/listenbrainz/listenbrainz_processed.csv'),
+]
+SAME_PLAY = pd.Timedelta(seconds=30)  # two sources can put the same play a few seconds apart
+MAX_GAP = pd.Timedelta(days=3)        # longer silences between two sources are reported
+
+WORK_DIR = 'files/work_files/music_work_files'
 
 
 # ============================================================================
@@ -41,58 +53,43 @@ from src.utils.logger import log
 
 def load_source_data():
     """
-    Load data from source processors.
+    Load the plays of all sources as one continuous history.
+
+    The sources overlap (ListenBrainz records what Spotify exports later), so each one
+    only adds what was played after the end of the previous one.
 
     Returns:
-        pandas.DataFrame: Combined data from Last.fm and Spotify sources
+        pandas.DataFrame: Plays, newest first. Empty when there is no source data
     """
     log.progress("\n Loading source data...")
+    parts, covered_until = [], None
 
-    lastfm_path = 'files/source_processed_files/lastfm/lastfm_processed.csv'
-    spotify_path = 'files/source_processed_files/spotify/spotify_processed.csv'
+    for name, path in SOURCE_FILES:
+        if not os.path.exists(path):
+            log.info(f"No {name} data")
+            continue
+        df = pd.read_csv(path, sep='|', encoding='utf-8', low_memory=False)
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
+        total, first = len(df), df['timestamp'].min()
 
-    dfs_to_merge = []
+        if covered_until is not None:
+            if first - covered_until > MAX_GAP:
+                log.warning(f"No music data between {covered_until:%d %b %Y} and {first:%d %b %Y}")
+            df = df[df['timestamp'] > covered_until + SAME_PLAY]
+        log.normal(f"{name}: {len(df):,} of {total:,} plays used")
+        if df.empty:
+            continue
+        parts.append(df)
+        covered_until = df['timestamp'].max()
 
-    # Load Last.fm data
-    if os.path.exists(lastfm_path):
-        df_lastfm = pd.read_csv(lastfm_path, sep='|', encoding='utf-8', low_memory=False)
-        df_lastfm['timestamp'] = pd.to_datetime(df_lastfm['timestamp'])
-        log.success(f"Loaded {len(df_lastfm):,} tracks from Last.fm")
-        dfs_to_merge.append(df_lastfm)
-    else:
-        log.warning(f"Last.fm source file not found: {lastfm_path}")
-
-    # Load Spotify legacy data
-    if os.path.exists(spotify_path):
-        df_spotify = pd.read_csv(spotify_path, sep='|', encoding='utf-8', low_memory=False)
-        df_spotify['timestamp'] = pd.to_datetime(df_spotify['timestamp'])
-        log.success(f"Loaded {len(df_spotify):,} tracks from Spotify legacy")
-        dfs_to_merge.append(df_spotify)
-    else:
-        log.warning(f"Spotify source file not found: {spotify_path}")
-
-    if not dfs_to_merge:
+    if not parts:
         log.error("No source data found")
         return pd.DataFrame()
 
-    # Merge all sources
-    df_combined = pd.concat(dfs_to_merge, ignore_index=True)
-
-    # Remove duplicates (same song_key + timestamp)
-    initial_count = len(df_combined)
+    df_combined = pd.concat(parts, ignore_index=True)
     df_combined = df_combined.drop_duplicates(subset=['song_key', 'timestamp'], keep='first')
-    final_count = len(df_combined)
-
-    duplicates_removed = initial_count - final_count
-    if duplicates_removed > 0:
-        log.progress(f"Removed {duplicates_removed:,} duplicate tracks")
-
-    # Sort by timestamp (newest first)
     df_combined = df_combined.sort_values('timestamp', ascending=False)
-
-    log.success(f"Combined dataset: {len(df_combined):,} unique tracks")
-    log.info(f"📅 Date range: {df_combined['timestamp'].min()} to {df_combined['timestamp'].max()}")
-
+    log.info(f"Date range: {df_combined['timestamp'].min()} to {df_combined['timestamp'].max()}")
     return df_combined
 
 
@@ -132,8 +129,8 @@ def enrich_with_spotify_metadata(df):
     log.progress(f"Found {len(unique_artists):,} unique artists and {len(unique_tracks):,} unique tracks")
 
     # Define work file paths
-    artists_work_file = 'files/work_files/lastfm_work_files/artists_infos.csv'
-    tracks_work_file = 'files/work_files/lastfm_work_files/tracks_infos.csv'
+    artists_work_file = f'{WORK_DIR}/artists_infos.csv'
+    tracks_work_file = f'{WORK_DIR}/tracks_infos.csv'
 
     # Count how many are NEW (not in work files) - helps estimate API call time
     existing_artists = set()
@@ -226,9 +223,8 @@ def compute_completion(df):
     """
     Calculate listening completion percentage and skip detection.
 
-    Completion is calculated by comparing consecutive plays:
-    - If time to next track < track duration, track was likely skipped
-    - Completion % = time_elapsed / track_duration
+    Completion % = time played / track_duration. The time played comes from the source
+    ('ms_played') or, for Last.fm, is the time until the next track started.
 
     Uses vectorized pandas operations for performance.
 
@@ -254,6 +250,13 @@ def compute_completion(df):
 
     # Calculate completion (vectorized) - clip between 0 and 1
     df['completion'] = (df['_time_to_next_sec'] / df['_duration_sec']).clip(0, 1)
+
+    # Prefer the time played given by the source. Within 5 seconds of the end is a full play.
+    if 'ms_played' in df.columns:
+        played = pd.to_numeric(df['ms_played'], errors='coerce') / 1000
+        known = played.notna()
+        full = df['_duration_sec'] - played <= 5
+        df.loc[known, 'completion'] = (played / df['_duration_sec']).clip(0, 1).where(~full, 1.0)[known]
 
     # Handle missing/zero durations (assume full listen)
     df.loc[df['_duration_sec'].isna() | (df['_duration_sec'] == 0), 'completion'] = 1.0
@@ -593,7 +596,7 @@ def create_music_file():
     Main processing function for Music topic coordinator.
 
     Workflow:
-    1. Load data from source processors (Last.fm + Spotify legacy)
+    1. Load data from source processors (Spotify + ListenBrainz)
     2. Merge and deduplicate
     3. Enrich with Spotify API metadata
     4. Calculate listening statistics (completion, skip detection)
@@ -611,7 +614,7 @@ def create_music_file():
 
     try:
         # Step 1: Load source data
-        log.normal("Loading source data (Last.fm + Spotify legacy)...")
+        log.normal("Loading source data...")
         df = load_source_data()
 
         if df.empty:
@@ -777,9 +780,9 @@ def full_music_pipeline(auto_full=False, auto_process_only=False, merge_only=Fal
     if choice == "1":
         log.milestone("\n Option 1: Full processing from source data...")
 
-        # Step 1: Run Last.fm source pipeline (download + process)
-        log.info("\n📥 Running Last.fm source pipeline...")
-        full_lastfm_pipeline(auto_full=True)
+        # Step 1: Run ListenBrainz source pipeline (download + process)
+        log.info("\n📥 Running ListenBrainz source pipeline...")
+        full_listenbrainz_pipeline(auto_full=True)
 
         # Step 2: Process music topic data
         process_success = create_music_file()
@@ -880,7 +883,7 @@ if __name__ == "__main__":
     # Allow running this file directly
     log.progress("Music Topic Coordinator")
     log.info("This tool processes music data from multiple sources and enriches with Spotify metadata.")
-    log.info("Note: Run source processors (Last.fm, Spotify) first to generate source data\n")
+    log.info("Note: Run source processors (Spotify, ListenBrainz) first to generate source data\n")
 
     # Run the pipeline
     full_music_pipeline(auto_full=False)

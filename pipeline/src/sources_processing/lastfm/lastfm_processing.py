@@ -22,6 +22,11 @@ load_dotenv()
 from src.utils.logger import log
 
 
+# Last.fm API error codes
+PRO_REQUIRED = 33
+TEMPORARY_ERRORS = {8, 11, 16, 29}  # backend problem, offline, unavailable, too many requests
+
+
 class LastFmAPIProcessor:
     """Handles Last.fm API data fetching with incremental updates."""
 
@@ -151,14 +156,24 @@ class LastFmAPIProcessor:
                         params['from'] = unix_timestamp
 
                     response = requests.get(self.base_url, params=params, timeout=30)
-                    response.raise_for_status()
 
-                    data = response.json()
-
-                    # Check for API errors
-                    if 'error' in data:
-                        log.error(f"Last.fm API error: {data['message']}. Nothing was saved.")
+                    # Last.fm explains a refusal in the body, also when the status is 403
+                    try:
+                        data = response.json()
+                    except ValueError:
+                        data = {}
+                    code = data.get('error')
+                    if code == PRO_REQUIRED:
+                        log.error("Last.fm only lets its API be read with a paid Pro subscription since "
+                                  "1 December 2026. Nothing was saved. Your plays are still on Last.fm.")
                         return False
+                    if code and code not in TEMPORARY_ERRORS:
+                        log.error(f"Last.fm refused the request: {self._safe(data.get('message'))} "
+                                  f"(error {code}). Nothing was saved.")
+                        return False
+                    response.raise_for_status()
+                    if code:
+                        raise requests.exceptions.RequestException(f"{data.get('message')} (error {code})")
 
                     # Check if we have track data
                     if 'recenttracks' not in data or 'track' not in data['recenttracks']:

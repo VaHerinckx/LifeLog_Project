@@ -61,8 +61,8 @@ def test_failed_import_is_never_a_success(fake):
 
 
 def test_failed_fetch_is_never_a_success(fake):
-    fake['download_lastfm_data'] = False
-    assert run(['lastfm'], fetch=True)[1] == {'music': 'failed'}
+    fake['download_listenbrainz_data'] = False
+    assert run(['listenbrainz'], fetch=True)[1] == {'music': 'failed'}
 
 
 def test_one_failing_source_does_not_block_the_others(fake):

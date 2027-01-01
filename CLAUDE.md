@@ -49,7 +49,7 @@ npm run build      # Production build
 
 | Category | CSV Files | Page Component |
 |----------|-----------|----------------|
-| Music | `lfm_processed.csv` | `Music/MusicPage.jsx` |
+| Music | `spotify_processed.csv`, `listenbrainz_processed.csv` | `Music/MusicPage.jsx` |
 | Reading | `kindle_gr_processed.csv` | `Reading/ReadingPage.jsx` |
 | Podcasts | `pocket_casts_processed.csv` | `Podcast/PodcastPage.jsx` |
 | Movies/TV | `letterboxd_processed.csv`, `trakt_processed.csv` | `Movies/MoviesPage.jsx` |

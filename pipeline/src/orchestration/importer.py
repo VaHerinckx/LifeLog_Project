@@ -11,6 +11,7 @@ import re
 import shutil
 import zipfile
 from datetime import datetime
+from glob import escape as glob_escape, glob
 
 from src.orchestration import state
 
@@ -64,7 +65,8 @@ def _check_complete_json(path):
 # One rule per source
 #   file:  a single file, renamed to 'target'
 #   files: several files exported together, named by the pattern's 'name' group
-#   zip:   an archive (or the folder unpacked from it) containing 'marker'
+#   zip:   an archive (or the folder unpacked from it) containing 'marker',
+#          or a file whose name starts with it when 'marker_is_prefix'
 # ----------------------------------------------------------------------------
 
 RULES = {
@@ -124,6 +126,11 @@ RULES = {
         'marker': 'data.txt',
         'looking_for': 'data_export.zip',
     },
+    'spotify': {
+        'kind': 'zip', 'folder': 'spotify_exports', 'pattern': r'.*',
+        'marker': 'Streaming_History_Audio_', 'marker_is_prefix': True,
+        'looking_for': 'my_spotify_data.zip with the extended streaming history',
+    },
     'trakt': {
         'kind': 'zip', 'folder': 'trakt_exports', 'pattern': r'.*(?:trakt|entinval).*',
         'marker': 'watched-history-1.json',
@@ -147,6 +154,8 @@ def last_import(source):
     if not rule:
         return 0, None
     marker = os.path.join(EXPORTS_DIR, rule['folder'], rule.get('target') or rule['marker'])
+    if rule.get('marker_is_prefix'):
+        marker = max(glob(f'{marker}*'), key=os.path.getmtime, default=marker)
     # Trakt files are renamed on import
     marker = marker.replace('watched-history-', 'history-')
     if not os.path.exists(marker):
@@ -164,7 +173,8 @@ def _archive_root(names, rule):
     for name in names:
         position = name.find(marker)
         if position == 0 or (position > 0 and name[position - 1] == '/'):
-            if marker.endswith('/') or name.endswith(marker):
+            if marker.endswith('/') or name.endswith(marker) or (
+                    rule.get('marker_is_prefix') and '/' not in name[position:]):
                 roots.add(name[:position])
     names = set(names)
     for root in sorted(roots, key=len):
@@ -178,7 +188,11 @@ def _folder_root(path, rule):
     levels = [''] + [d + '/' for d in sorted(os.listdir(path)) if os.path.isdir(os.path.join(path, d))]
     for level in levels:
         wanted = [rule['marker']] + rule.get('also_requires', [])
-        if all(os.path.exists(os.path.join(path, level, w)) for w in wanted):
+        if rule.get('marker_is_prefix'):
+            found = glob(os.path.join(glob_escape(os.path.join(path, level)), f"{rule['marker']}*"))
+        else:
+            found = all(os.path.exists(os.path.join(path, level, w)) for w in wanted)
+        if found:
             return level
     return None
 
@@ -295,6 +309,21 @@ def _prepare_trakt(staging, current):
             shutil.copy2(os.path.join(current, name), staging)
 
 
+def _check_spotify_is_complete(staging, current):
+    """The new export replaces the old one, so it must contain everything the old one has."""
+    from src.sources_processing.spotify.spotify_processing import read_history
+    new, old = (read_history(folder).drop_duplicates(['ended_at', 'track_name']) for folder in (staging, current))
+    if new.empty:
+        raise ImportFailed('This Spotify export contains no plays')
+    if old.empty:
+        return
+    # ISO dates sort as text. 1% of tolerance for corrections by Spotify
+    plays = new['ended_at'].between(old['ended_at'].min(), old['ended_at'].max()).sum()
+    if plays < 0.99 * len(old):
+        raise ImportFailed(f"This Spotify export is incomplete: it has {plays:,} of the {len(old):,} plays you already have. "
+                           "Ask for the \"Extended streaming history\". Your current history was kept")
+
+
 def _after_garmin():
     """Forget which FIT files were already read, so that all files of the new export are."""
     from src.sources_processing.garmin.garmin_processing import DICT_PATH
@@ -345,6 +374,8 @@ def import_export(source, files):
                 raise ImportFailed(f"{rule['marker']} is missing")
         if source == 'trakt':
             _prepare_trakt(staging, current)
+        if source == 'spotify':
+            _check_spotify_is_complete(staging, current)
 
         if os.path.isdir(current):
             os.rename(current, previous)

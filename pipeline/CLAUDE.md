@@ -19,6 +19,9 @@ Standards for the `pipeline/` directory.
   - `runner.py`: runs the steps; a failure only stops what depends on it
 - The orchestration calls `create_*` and `upload_*` directly, not `full_*_pipeline()`. These functions must return `True`/`False`
 - Jobs started from the panel have no keyboard: never add `input()` to a `create_*` function. Raise `NeedsInput` (`src/utils/interaction.py`) and offer a form in `src/app/fixit.py`
+- `src/app/phone.py`: "Phone app" tab (signature end date, connected iPhone, free space); the install itself is `mobile/scripts/reinstall.command`
+- Music: the Spotify export is the full history, ListenBrainz (API) adds what came after it. Sources are used in the order of `SOURCE_FILES` in `music_processing.py`, each one only after the end of the previous one. Last.fm still fills Aug 2023 - Jul 2026 and can be deleted once a newer Spotify export is in; keep `files/work_files/music_work_files/` (metadata cache)
+- `'occasional': True` in the registry: source left out of a topic's "Update", only refreshed on request
 - Tests: `python -m pytest tests`. `LIFELOG_DRY_RUN=1` runs everything except the uploads; `LIFELOG_DOWNLOADS` replaces the Downloads folder
 
 ## Standard Pipeline (Every Processor Must Implement)
