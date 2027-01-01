@@ -11,4 +11,6 @@ More information about what I actually did with all this data can be found in [t
 3. Get the data contained in the files into dataframes containing only the data I'm interested in for my dashboard (with eventual input from the user requested in the process)
 4. Upload the processed files to a Google Drive location, which is linked to my PowerBI report.
 
+The easiest way to do this is the control panel: double-click `run_lifelog.command` and pick the topics or sources to update in your browser.
+
 For more details, please refer to the comments in the different pyton files!

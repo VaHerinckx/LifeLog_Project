@@ -6,7 +6,6 @@ import shutil
 import zipfile
 import re
 
-time_diff_excel = pd.read_excel('files/work_files/GMT_timediff.xlsx')
 from src.utils.logger import log
 
 

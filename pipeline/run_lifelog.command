@@ -1,36 +1,35 @@
 #!/bin/zsh
 
 # ============================================================================
-# LifeLog Processing Launcher
-# Double-click this file to start the LifeLog data processing pipeline
+# Double-click this file to open the LifeLog control panel in your browser.
+#
+#   ./run_lifelog.command          control panel
+#   ./run_lifelog.command --cli    same actions in the terminal
+#                                  (options are passed on, e.g. --cli --help)
 # ============================================================================
 
-# Navigate to the project directory
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 
-# Initialize pyenv (needed when launched from Finder)
-export PYENV_ROOT="$HOME/.pyenv"
-export PATH="$PYENV_ROOT/bin:$PATH"
-eval "$(pyenv init -)"
-eval "$(pyenv virtualenv-init -)"
+PYTHON="$HOME/.pyenv/versions/lifelog_pipeline/bin/python"
+if [[ ! -x "$PYTHON" ]]; then
+  echo "The Python environment 'lifelog_pipeline' is missing. Create it with:"
+  echo "  pyenv virtualenv 3.11.3 lifelog_pipeline"
+  echo "  $PYTHON -m pip install -r requirements.txt"
+  read -k 1 "?Press any key to close this window..."
+  exit 1
+fi
 
-# Activate the correct Python environment
-pyenv activate general_coding
+# Only this project: other projects on PYTHONPATH must not interfere
+export PYTHONPATH="$PWD"
+export PYTHONWARNINGS="ignore::FutureWarning"
 
-echo "=================================================="
-echo "  LifeLog Processing Pipeline"
-echo "  Started: $(date '+%Y-%m-%d %H:%M:%S')"
-echo "=================================================="
-echo ""
+if [[ "$1" == "--cli" ]]; then
+  shift
+  exec "$PYTHON" src/process_exports.py "$@"
+fi
 
-# Run the processing script — asks for verbosity interactively unless a flag
-# is passed (e.g. ./run_lifelog.command --quiet)
-python src/process_exports.py "$@"
-
-echo ""
-echo "=================================================="
-echo "  Finished: $(date '+%Y-%m-%d %H:%M:%S')"
-echo "=================================================="
-echo ""
-echo "Press any key to close this window..."
-read -k 1
+"$PYTHON" -m src.app.server "$@"
+code=$?
+if [[ $code -ne 0 && $code -ne 130 ]]; then
+  read -k 1 "?The control panel stopped with an error. Press any key to close this window..."
+fi

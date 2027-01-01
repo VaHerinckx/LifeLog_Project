@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="color-scheme" content="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LifeLog control panel</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%274%27 fill=%27%23FB4B4E%27/%3E%3Cpath d=%27M5 4v8h6%27 stroke=%27white%27 stroke-width=%272%27 fill=%27none%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>LifeLog</h1>
+    <p id="today" class="muted"></p>
+  </div>
+  <nav>
+    <button id="tab-topics" class="tab">Topics</button>
+    <button id="tab-fixes" class="tab">Edit names and covers</button>
+  </nav>
+</header>
+<main>
+  <div id="error" role="alert" hidden></div>
+  <section id="job" aria-live="polite" hidden></section>
+  <section id="topics"><p class="muted">Loading your topics…</p></section>
+  <section id="fixes" hidden></section>
+</main>
+<div id="selection" hidden></div>
+<dialog id="dialog"></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>

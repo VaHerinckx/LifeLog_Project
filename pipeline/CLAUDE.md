@@ -9,6 +9,18 @@ Standards for the `pipeline/` directory.
 - Multi-source coordination: separate file merges sources (e.g. `books_processing.py`)
 - Utils: cross-source functions only (no source-specific logic in utils)
 
+## Control Panel and Orchestration
+
+- `run_lifelog.command` starts the control panel (`src/app/server.py`, http://127.0.0.1:8765); `run_lifelog.command --cli` or `python src/process_exports.py` is the terminal version
+- Both use `src/orchestration/`:
+  - `registry.py`: every source and topic, described once. **A new source or topic must be added here**
+  - `planner.py`: order of the steps. Location is always rebuilt before the sources that need timezone correction
+  - `importer.py`: how each export is recognised in Downloads and swapped in
+  - `runner.py`: runs the steps; a failure only stops what depends on it
+- The orchestration calls `create_*` and `upload_*` directly, not `full_*_pipeline()`. These functions must return `True`/`False`
+- Jobs started from the panel have no keyboard: never add `input()` to a `create_*` function. Raise `NeedsInput` (`src/utils/interaction.py`) and offer a form in `src/app/fixit.py`
+- Tests: `python -m pytest tests`. `LIFELOG_DRY_RUN=1` runs everything except the uploads; `LIFELOG_DOWNLOADS` replaces the Downloads folder
+
 ## Standard Pipeline (Every Processor Must Implement)
 
 Three menu options:

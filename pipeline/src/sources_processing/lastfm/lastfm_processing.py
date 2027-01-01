@@ -93,10 +93,16 @@ class LastFmAPIProcessor:
             log.info("Will fetch all available data.")
             return None
 
+    def _safe(self, error):
+        """Error text without the API key, which requests includes as part of the URL."""
+        return str(error).replace(str(self.api_key), '***')
+
     def fetch_tracks_since_timestamp(self, since_timestamp=None):
         """
         Fetch tracks from Last.fm API since the given timestamp.
-        Saves each page incrementally to lastfm_export.csv for crash recovery.
+        Saves to lastfm_export.csv only once every page has arrived: pages come newest
+        first and the next run resumes from the newest saved track, so keeping a partial
+        fetch would leave a permanent gap in the history.
 
         Args:
             since_timestamp (datetime): Fetch tracks after this timestamp
@@ -111,8 +117,9 @@ class LastFmAPIProcessor:
         total_pages = None
         printed_currently_playing = set()  # Track already-printed "currently playing" messages
         total_saved = 0
+        pages = []
 
-        log.progress(f"Fetching tracks from Last.fm API with incremental checkpointing...")
+        log.progress("Fetching tracks from Last.fm API...")
         if since_timestamp:
             log.progress(f"Fetching tracks since: {since_timestamp}")
         else:
@@ -143,22 +150,20 @@ class LastFmAPIProcessor:
                         unix_timestamp = int(since_timestamp.timestamp())
                         params['from'] = unix_timestamp
 
-                    response = requests.get(self.base_url, params=params)
+                    response = requests.get(self.base_url, params=params, timeout=30)
                     response.raise_for_status()
 
                     data = response.json()
 
                     # Check for API errors
                     if 'error' in data:
-                        log.info(f"API Error: {data['message']}")
-                        log.success(f"Saved {total_saved} tracks before error")
-                        return True  # Partial success - data is checkpointed
+                        log.error(f"Last.fm API error: {data['message']}. Nothing was saved.")
+                        return False
 
                     # Check if we have track data
                     if 'recenttracks' not in data or 'track' not in data['recenttracks']:
-                        log.warning("No track data found in API response")
-                        log.success(f"Saved {total_saved} tracks before response issue")
-                        return True  # Partial success - data is checkpointed
+                        log.error("No track data found in the Last.fm response. Nothing was saved.")
+                        return False
 
                     tracks = data['recenttracks']['track']
                     attr = data['recenttracks']['@attr']
@@ -171,8 +176,9 @@ class LastFmAPIProcessor:
 
                     # If no tracks on this page, we're done
                     if not tracks:
-                        log.success(f"Complete: Saved {total_saved} tracks")
-                        return True  # Success
+                        total_pages = page
+                        success = True
+                        continue
 
                     # Handle case where only one track is returned (not a list)
                     if isinstance(tracks, dict):
@@ -190,56 +196,35 @@ class LastFmAPIProcessor:
                                 log.warning(f"Skipping currently playing track: {track_name}")
                                 printed_currently_playing.add(track_name)
 
-                    # Save this page immediately to export file (checkpoint)
                     if valid_tracks:
-                        page_df = self.parse_api_tracks_to_dataframe(valid_tracks)
-
-                        # Append to CSV (write header only if file doesn't exist or is first page)
-                        mode = 'w' if not file_exists else 'a'
-                        header = not file_exists
-                        page_df.to_csv(self.export_file_path, sep='|', encoding='utf-8',
-                                      index=False, mode=mode, header=header)
-
-                        # After first write, file exists
-                        file_exists = True
+                        pages.append(self.parse_api_tracks_to_dataframe(valid_tracks))
                         total_saved += len(valid_tracks)
 
-                    log.info(f"Fetched page {page}/{total_pages} ({len(valid_tracks)} tracks)  Saved checkpoint")
+                    log.info(f"Fetched page {page}/{total_pages} ({len(valid_tracks)} tracks)")
 
                     success = True  # Mark as successful
 
                 except requests.exceptions.RequestException as e:
                     retry_count += 1
                     if retry_count >= max_retries:
-                        log.error(f"Network error on page {page} after {max_retries} retries: {e}")
-                        if total_pages:
-                            estimated_missing = (total_pages - page + 1) * 200
-                            log.warning(f"WARNING: Incomplete fetch - successfully saved {total_saved} tracks")
-                            log.info(f" Failed at page {page} of {total_pages}")
-                            log.info(f" Estimated missing tracks: ~{estimated_missing}")
-                            log.info(f"  Checkpointed data saved - next run will resume from {total_saved} tracks")
-                        return True  # Partial success - checkpointed data is recoverable
+                        log.error(f"Network error on page {page} after {max_retries} retries: {self._safe(e)}")
+                        log.warning("Incomplete fetch: nothing was saved, run it again later")
+                        return False
                     else:
                         wait_time = 2 ** retry_count  # Exponential backoff: 2, 4, 8 seconds
-                        log.warning(f"Error on page {page}, retry {retry_count}/{max_retries} in {wait_time}s: {e}")
+                        log.warning(f"Error on page {page}, retry {retry_count}/{max_retries} in {wait_time}s: {self._safe(e)}")
                         time.sleep(wait_time)
 
                 except Exception as e:
                     retry_count += 1
                     if retry_count >= max_retries:
-                        log.error(f"Error processing page {page} after {max_retries} retries: {e}")
-                        if total_pages:
-                            log.warning(f"WARNING: Saved {total_saved} tracks before failure")
-                            log.info(f"  Checkpointed data saved - next run will resume")
-                        return True  # Partial success - checkpointed data is recoverable
+                        log.error(f"Error processing page {page} after {max_retries} retries: {self._safe(e)}")
+                        log.warning("Incomplete fetch: nothing was saved, run it again later")
+                        return False
                     else:
                         wait_time = 2 ** retry_count
-                        log.warning(f"Error on page {page}, retry {retry_count}/{max_retries} in {wait_time}s: {e}")
+                        log.warning(f"Error on page {page}, retry {retry_count}/{max_retries} in {wait_time}s: {self._safe(e)}")
                         time.sleep(wait_time)
-
-            # If we didn't succeed after retries, move on
-            if not success:
-                break
 
             # Check if we've reached the end
             if page >= total_pages:
@@ -249,6 +234,12 @@ class LastFmAPIProcessor:
 
             # Be nice to the API - small delay between requests
             time.sleep(0.2)
+
+        if pages:
+            # Header only if the file doesn't exist yet
+            pd.concat(pages, ignore_index=True).to_csv(
+                self.export_file_path, sep='|', encoding='utf-8', index=False,
+                mode='a' if file_exists else 'w', header=not file_exists)
 
         log.normal_success(f"Successfully fetched and saved {total_saved} new tracks to {self.export_file_path}")
 

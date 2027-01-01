@@ -13,6 +13,7 @@ from nltk.stem import WordNetLemmatizer
 from src.utils.file_operations import check_file_exists
 from src.utils.web_operations import open_web_urls
 from src.utils.utils_functions import record_successful_run, enforce_snake_case
+from src.utils.interaction import NeedsInput, is_interactive
 from src.utils.logger import log, Verbosity
 import requests
 import time
@@ -32,6 +33,8 @@ ITUNES_CACHE_FILE = f'{WORK_DIR}/itunes_api_podcasts.csv'
 ARTWORK_CACHE_FILE = f'{WORK_DIR}/podcast_artwork_cache.json'
 OUTPUT_FILE = f'{OUTPUT_DIR}/pocket_casts_processed.csv'
 EXPORT_DATA_FILE = f'{EXPORT_DIR}/data.txt'
+GENRE_OVERRIDES_FILE = f'{WORK_DIR}/podcast_genre_overrides.json'  # {podcast name: genre}, wins over iTunes
+PENDING_PODCASTS_FILE = f'{WORK_DIR}/pending_podcasts.json'  # waiting for a name in the control panel
 
 # Legacy path variables for backward compatibility
 path_dict_language = LANGUAGE_CACHE
@@ -249,8 +252,10 @@ def missing_name_genre(df, list_new):
     Process new podcasts with fallback hierarchy:
     1. iTunes API auto-discovery
     2. Existing genre from mapping file backup
-    3. Manual input with numbered list selection
+    3. Manual input with numbered list selection, or NeedsInput when run
+       from the control panel (answered there through save_podcast_mapping)
     """
+    pending = []
     df_pod = pd.read_excel(PODCAST_MAPPING_FILE)
 
     # Get existing unique genres from mapping file for selection
@@ -287,6 +292,10 @@ def missing_name_genre(df, list_new):
             log.info(f"Name: {new_podcast_data['podcast_name']}")
             log.info(f"Genre: {new_podcast_data['genre']}")
         else:
+            if not is_interactive():
+                pending.append({'podcast_id': podcast_uuid, 'episodes': sample_episodes})
+                continue
+
             # Fall back to manual input
             log.info(f"\n{'='*60}")
             log.info("AUTO-DISCOVERY FAILED - MANUAL INPUT REQUIRED")
@@ -335,6 +344,110 @@ def missing_name_genre(df, list_new):
         df_pod = pd.concat([df_pod, pd.DataFrame([new_podcast_data])], ignore_index=True)
         df_pod.to_excel(PODCAST_MAPPING_FILE, index=False)
         log.success(f"Saved to mapping file: {new_podcast_data['podcast_name']}\n")
+
+    if not is_interactive():
+        save_pending_podcasts(pending)
+        if pending:
+            raise NeedsInput(f"{len(pending)} new podcast(s) could not be identified and need a name")
+
+
+def load_pending_podcasts():
+    try:
+        with open(PENDING_PODCASTS_FILE, encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return []
+
+
+def save_pending_podcasts(pending):
+    with open(PENDING_PODCASTS_FILE, 'w', encoding='utf-8') as f:
+        json.dump(pending, f, indent=2, ensure_ascii=False)
+
+
+def load_genre_overrides():
+    try:
+        with open(GENRE_OVERRIDES_FILE, encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def save_genre_overrides(overrides):
+    with open(GENRE_OVERRIDES_FILE, 'w', encoding='utf-8') as f:
+        json.dump(overrides, f, indent=2, ensure_ascii=False)
+
+
+def _load_itunes_cache():
+    try:
+        return pd.read_csv(ITUNES_CACHE_FILE, sep='|')
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return pd.DataFrame(columns=['podcast_name', 'itunes_name', 'artist', 'artwork_large', 'genre', 'feed_url'])
+
+
+def list_podcasts():
+    """Every known podcast once, with the genre and artwork that processing will give it."""
+    podcasts = pd.read_excel(PODCAST_MAPPING_FILE).dropna(subset=['podcast_name'])
+    itunes = _load_itunes_cache().drop_duplicates('podcast_name').set_index('podcast_name')
+    genres, artworks = load_genre_overrides(), load_artwork_cache()
+
+    def first(*values):
+        return next((str(v) for v in values if v is not None and not pd.isna(v)), '')
+
+    result = []
+    # The last row wins, as in retrieve_name_genre
+    for row in podcasts.drop_duplicates('podcast_name', keep='last').itertuples():
+        name = row.podcast_name
+        found = itunes.loc[name] if name in itunes.index else {}
+        result.append({
+            'podcast_name': str(name),
+            'genre': first(genres.get(name), found.get('genre'), row.genre),
+            'artwork_url': first(artworks.get(name), found.get('artwork_large')),
+        })
+    return sorted(result, key=lambda p: p['podcast_name'].lower())
+
+
+def update_podcast(podcast_name, new_name, genre, artwork_url=''):
+    """
+    Rename a podcast and set its genre and artwork, everywhere they are kept.
+    Giving it the name of another podcast merges the two.
+    """
+    df_pod = pd.read_excel(PODCAST_MAPPING_FILE)
+    same_podcast = df_pod['podcast_name'].astype(str) == podcast_name
+    if not same_podcast.any():
+        raise ValueError(f'Unknown podcast: {podcast_name}')
+    df_pod.loc[same_podcast, 'podcast_name'] = new_name
+    df_pod.loc[df_pod['podcast_name'] == new_name, 'genre'] = genre
+    df_pod.to_excel(PODCAST_MAPPING_FILE, index=False)
+
+    artworks, genres = load_artwork_cache(), load_genre_overrides()
+    if new_name != podcast_name:
+        # Keep the iTunes details under the new name. One row per name, or episodes would be duplicated.
+        itunes = _load_itunes_cache()
+        if (itunes['podcast_name'] == new_name).any():
+            itunes = itunes[itunes['podcast_name'] != podcast_name]
+        else:
+            itunes.loc[itunes['podcast_name'] == podcast_name, 'podcast_name'] = new_name
+        itunes.to_csv(ITUNES_CACHE_FILE, index=False, sep='|', quoting=1, escapechar='\\')
+        genres.pop(podcast_name, None)
+        old_artwork = artworks.pop(podcast_name, None)
+        if old_artwork:
+            artworks.setdefault(new_name, old_artwork)
+    genres[new_name] = genre
+    if artwork_url:
+        artworks[new_name] = artwork_url
+    save_genre_overrides(genres)
+    save_artwork_cache(artworks)
+
+
+def save_podcast_mapping(podcast_id, podcast_name, genre):
+    """Store the name and genre of a podcast that could not be identified automatically."""
+    df_pod = pd.read_excel(PODCAST_MAPPING_FILE)
+    df_pod = df_pod[df_pod['podcast_id'] != podcast_id]
+    new = pd.DataFrame([{'podcast_id': podcast_id, 'podcast_name': podcast_name, 'genre': genre}])
+    pd.concat([df_pod, new], ignore_index=True).to_excel(PODCAST_MAPPING_FILE, index=False)
+    save_genre_overrides({**load_genre_overrides(), podcast_name: genre})
+    save_pending_podcasts([p for p in load_pending_podcasts() if p['podcast_id'] != podcast_id])
+
 
 def add_columns(df):
     """Adds the podcast name and genre to each episode in the dataset. If missing, it is computed by user input"""
@@ -542,6 +655,7 @@ def manual_genre_override():
     df_pod = pd.read_excel(PODCAST_MAPPING_FILE)
     df_pod.loc[df_pod['podcast_name'] == podcast_name, 'genre'] = new_genre
     df_pod.to_excel(PODCAST_MAPPING_FILE, index=False)
+    save_genre_overrides({**load_genre_overrides(), podcast_name: new_genre})  # otherwise iTunes' genre returns
 
     log.success(f"\n Genre updated successfully!")
     log.info(f"Podcast: {podcast_name}")
@@ -899,7 +1013,11 @@ def enrich_podcast_data(df):
         enriched_df['genre'] = enriched_df['genre_mapping']
         enriched_df = enriched_df.drop(columns=['genre_mapping'])
 
-    # 6. Apply manual artwork overrides from cache
+    # 6. Apply genres chosen by the user
+    for podcast_name, genre in load_genre_overrides().items():
+        enriched_df.loc[enriched_df['podcast_name'] == podcast_name, 'genre'] = genre
+
+    # 7. Apply manual artwork overrides from cache
     if artwork_cache:
         log.info(f"\n🎨 Applying {len(artwork_cache)} manual artwork override(s)...")
         for podcast_name, artwork_url in artwork_cache.items():
@@ -991,6 +1109,8 @@ def create_pocket_casts_file():
         # Generate website files
         return True
 
+    except NeedsInput:
+        raise
     except Exception as e:
         log.error(f"Error processing Pocket Casts data: {str(e)}")
         import traceback

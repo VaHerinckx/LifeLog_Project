@@ -945,12 +945,84 @@ def create_google_maps_file():
 # PLACE NAME MANAGEMENT FUNCTIONS
 # ============================================================================
 
+def find_unnamed_frequent_places():
+    """
+    Places without a custom name that were actually visited on 3+ different dates.
+    Only includes stationary visits (not transit) that have a proper address.
+
+    Returns:
+        list: places, most visited first, or None if the data is not available
+    """
+    # Load existing minute-level data to count visits
+    minute_file = 'files/source_processed_files/google_maps/google_maps_minute_processed.csv'
+    if not os.path.exists(minute_file):
+        log.error(f"Minute-level file not found: {minute_file}")
+        log.info(" Process the Google Maps data first.")
+        return None
+
+    columns = ['timestamp', 'record_type', 'coordinates', 'place_name', 'address', 'city']
+    df = pd.read_csv(minute_file, sep='|', encoding='utf-8', usecols=columns)
+    log.success(f"Loaded {len(df):,} minute records")
+
+    visits = df[(df['record_type'] == 'visit') & df['address'].notna() & (df['address'] != '')].copy()
+    visits['date'] = pd.to_datetime(visits['timestamp']).dt.date
+
+    # Count unique visit dates per coordinates (actual visits, not minutes)
+    visit_stats = visits.groupby('coordinates').agg(
+        place_name=('place_name', 'first'),
+        address=('address', 'first'),
+        city=('city', 'first'),
+        dates_visited=('date', lambda x: sorted(x.unique())),
+        minute_count=('timestamp', 'count'),
+    )
+    visit_stats['visit_count'] = visit_stats['dates_visited'].apply(len)
+    visit_stats = visit_stats[visit_stats['visit_count'] >= 3]
+    log.progress(f"Found {len(visit_stats)} places visited on 3+ different dates")
+
+    existing_mappings = load_place_name_mappings()
+    unnamed = visit_stats[~visit_stats.index.isin(list(existing_mappings))]
+    unnamed = unnamed.sort_values('visit_count', ascending=False).reset_index()
+    return unnamed.astype(object).where(unnamed.notna(), None).to_dict('records')
+
+
+def list_known_locations():
+    """Every geocoded location once, with its custom name if it has one."""
+    geocoding_cache, coordinate_mapping = consolidate_geocoding_cache(load_geocoding_cache())
+    existing_mappings = load_place_name_mappings(coordinate_mapping)
+    canonical = {coordinate_mapping.get(c, c) for c in geocoding_cache}
+    return [{
+        'coordinates': c,
+        'place_name': geocoding_cache[c].get('place_name', ''),
+        'custom_place_name': existing_mappings.get(c, {}).get('custom_place_name'),
+        'address': geocoding_cache[c].get('address', ''),
+        'city': geocoding_cache[c].get('city', ''),
+    } for c in sorted(canonical) if c in geocoding_cache]
+
+
+def search_locations(locations, search_term):
+    """Case-insensitive search in names, address and city."""
+    term = search_term.lower()
+    return [loc for loc in locations
+            if any(term in str(loc[field] or '').lower()
+                   for field in ('address', 'place_name', 'custom_place_name', 'city'))]
+
+
+def set_place_name(mappings, place, new_name):
+    """Set the custom name of a place in the mappings (not saved yet)."""
+    mappings[place['coordinates']] = {
+        'original_place_name': place['place_name'],
+        'custom_place_name': new_name,
+        'address': place['address'],
+        'city': place['city'],
+        **({'visit_count': int(place['visit_count'])} if 'visit_count' in place else {}),
+        'last_updated': datetime.now().isoformat()
+    }
+
+
 def identify_frequent_places():
     """
     Identify addresses actually visited 3+ times and prompt user to name them.
-    Only includes stationary visits (not transit/activity records).
     Shows dates visited to help user remember the place.
-    Excludes places without a proper address (just city name).
 
     Returns:
         bool: True if successful, False otherwise
@@ -959,85 +1031,20 @@ def identify_frequent_places():
     log.info("📍 IDENTIFY AND NAME FREQUENT PLACES")
     log.info("="*70)
 
-    # Load existing minute-level data to count visits
-    minute_file = 'files/source_processed_files/google_maps/google_maps_minute_processed.csv'
-    if not os.path.exists(minute_file):
-        log.error(f"Minute-level file not found: {minute_file}")
-        log.info(" Run option 2 first to process existing data.")
-        return False
-
     try:
-        df = pd.read_csv(minute_file, sep='|', encoding='utf-8')
-        log.success(f"Loaded {len(df):,} minute records")
+        unnamed_places = find_unnamed_frequent_places()
     except Exception as e:
-        log.error(f"Error loading minute file: {e}")
+        log.error(f"Error loading visits: {e}")
         return False
-
-    # Filter for actual visits only (not transit/activity records)
-    # record_type == 'visit' means stationary visits to places
-    visits_only = df[df['record_type'] == 'visit'].copy()
-    log.info(f"📍 Filtered to {len(visits_only):,} visit records (excluding transit)")
-
-    if len(visits_only) == 0:
-        log.error("No visit records found")
+    if unnamed_places is None:
         return False
-
-    # Filter out records without a proper address
-    visits_only = visits_only[visits_only['address'].notna() & (visits_only['address'] != '')]
-    log.info(f"📍 {len(visits_only):,} records have actual addresses")
-
-    if len(visits_only) == 0:
-        log.error("No visit records with addresses found")
-        return False
-
-    # Parse timestamp to extract date
-    visits_only['date'] = pd.to_datetime(visits_only['timestamp']).dt.date
-
-    # Count unique visit dates per coordinates (actual visits, not minutes)
-    visit_stats = visits_only.groupby('coordinates').agg({
-        'place_name': 'first',
-        'address': 'first',
-        'city': 'first',
-        'date': lambda x: sorted(list(x.unique())),  # Sorted list of unique dates visited
-        'timestamp': 'count'  # Total minutes at location
-    }).rename(columns={'timestamp': 'minute_count', 'date': 'dates_visited'})
-
-    # Add visit count (number of unique dates)
-    visit_stats['visit_count'] = visit_stats['dates_visited'].apply(len)
-
-    # Filter for places visited on at least 3 different dates
-    frequent_places = visit_stats[visit_stats['visit_count'] >= 3].copy()
-    frequent_places = frequent_places.sort_values('visit_count', ascending=False)
-
-    log.progress(f"Found {len(frequent_places)} places visited on 3+ different dates")
-
-    # Load existing mappings
-    existing_mappings = load_place_name_mappings()
-    log.info(f"{len(existing_mappings)} existing custom place names")
-
-    # Filter out already-named places
-    unnamed_places = []
-    for coordinates in frequent_places.index:
-        if coordinates not in existing_mappings:
-            place_info = frequent_places.loc[coordinates]
-            unnamed_places.append({
-                'coordinates': coordinates,
-                'place_name': place_info['place_name'],
-                'address': place_info['address'],
-                'city': place_info['city'],
-                'visit_count': place_info['visit_count'],
-                'minute_count': place_info['minute_count'],
-                'dates_visited': place_info['dates_visited']
-            })
-
     if not unnamed_places:
         log.success("All frequent places already have custom names!")
         return True
 
-    log.info(f"\n {len(unnamed_places)} frequent places need naming:")
+    existing_mappings = load_place_name_mappings()
 
-    # Sort by visit_count descending (most visited first)
-    unnamed_places.sort(key=lambda x: x['visit_count'], reverse=True)
+    log.info(f"\n {len(unnamed_places)} frequent places need naming:")
 
     named_count = 0
     for i, place in enumerate(unnamed_places, 1):
@@ -1062,14 +1069,7 @@ def identify_frequent_places():
             break
 
         if new_name:
-            existing_mappings[place['coordinates']] = {
-                'original_place_name': place['place_name'],
-                'custom_place_name': new_name,
-                'address': place['address'],
-                'city': place['city'],
-                'visit_count': int(place['visit_count']),
-                'last_updated': datetime.now().isoformat()
-            }
+            set_place_name(existing_mappings, place, new_name)
             named_count += 1
             log.success(f"Named as: {new_name}")
 
@@ -1100,45 +1100,12 @@ def update_place_name():
     log.info("MANUALLY UPDATE PLACE NAME")
     log.info("="*70)
 
-    # Load geocoding cache for searching
-    geocoding_cache = load_geocoding_cache()
-    if not geocoding_cache:
+    locations_list = list_known_locations()
+    if not locations_list:
         log.error("Geocoding cache is empty. Run processing first.")
         return False
-
-    log.success(f"Loaded {len(geocoding_cache)} cached locations")
-
-    # Consolidate to get canonical coordinates
-    geocoding_cache, coordinate_mapping = consolidate_geocoding_cache(geocoding_cache)
-
-    # Load existing mappings (with migration if needed)
-    existing_mappings = load_place_name_mappings(coordinate_mapping)
-
-    # Build set of canonical coordinates (either from mapping or unchanged)
-    canonical_coords = set()
-    for coord in geocoding_cache.keys():
-        # Use the canonical coordinate if this coord maps to one, otherwise use as-is
-        canonical = coordinate_mapping.get(coord, coord)
-        canonical_coords.add(canonical)
-
-    # Convert cache to searchable list (only canonical coordinates)
-    locations_list = []
-    for coordinates in canonical_coords:
-        if coordinates not in geocoding_cache:
-            continue
-        info = geocoding_cache[coordinates]
-        # Check if there's already a custom name
-        custom_name = None
-        if coordinates in existing_mappings:
-            custom_name = existing_mappings[coordinates].get('custom_place_name')
-
-        locations_list.append({
-            'coordinates': coordinates,
-            'place_name': info.get('place_name', ''),
-            'custom_place_name': custom_name,
-            'address': info.get('address', ''),
-            'city': info.get('city', '')
-        })
+    log.success(f"Loaded {len(locations_list)} known locations")
+    existing_mappings = load_place_name_mappings()
 
     updated_places = []
 
@@ -1148,11 +1115,7 @@ def update_place_name():
         if not search_term or search_term.lower() == 'quit':
             break
 
-        # Find matching locations (case-insensitive search in address)
-        matches = [loc for loc in locations_list
-                   if search_term.lower() in str(loc['address']).lower()
-                   or search_term.lower() in str(loc['place_name']).lower()
-                   or search_term.lower() in str(loc['city']).lower()]
+        matches = search_locations(locations_list, search_term)
 
         if not matches:
             log.error(f"No locations found containing '{search_term}'")
@@ -1198,13 +1161,7 @@ def update_place_name():
             continue
 
         # Update mapping
-        existing_mappings[selected['coordinates']] = {
-            'original_place_name': selected['place_name'],
-            'custom_place_name': new_name,
-            'address': selected['address'],
-            'city': selected['city'],
-            'last_updated': datetime.now().isoformat()
-        }
+        set_place_name(existing_mappings, selected, new_name)
 
         # Also update the local list so subsequent searches show new name
         selected['custom_place_name'] = new_name

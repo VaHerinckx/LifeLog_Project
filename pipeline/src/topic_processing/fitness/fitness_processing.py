@@ -30,12 +30,22 @@ def generate_fitness_website_page_files(df):
         return False
 
 
+def convert_polar_units(df):
+    """Express Polar workouts in the same units as Garmin: minutes, metres and kcal."""
+    df = df.copy()
+    df['duration'] = pd.to_timedelta(df['duration']).dt.total_seconds() / 60
+    df['distance'] = df['distance'] * 1000
+    # The Polar source processor multiplies calories by 4.182, and Garmin reports kJ under the same name
+    df['Calories_kcal'] = df['calories'] / 4.182
+    return df
+
+
 def create_fitness_topic_file():
     """Creates the Fitness topic file by merging Garmin and Polar source data."""
     log.info(f"⚙️  Creating Fitness topic files...")
 
     garmin_file = "files/source_processed_files/garmin/garmin_activities_list_processed.csv"
-    polar_file = "files/source_processed_files/garmin/polar_summary_processed.csv"
+    polar_file = "files/source_processed_files/polar/polar_summary_processed.csv"
     topic_output_file = "files/topic_processed_files/fitness/fitness_processed.csv"
 
     try:
@@ -45,6 +55,10 @@ def create_fitness_topic_file():
         if os.path.exists(garmin_file):
             log.progress(f"Reading Garmin data from {garmin_file}...")
             df_garmin = pd.read_csv(garmin_file, sep='|', encoding='utf-8')
+            # Nullable integers: otherwise merging with Polar, which has no ids, turns them into
+            # floats and the long ones lose digits
+            integers = df_garmin.select_dtypes('int64').columns
+            df_garmin[integers] = df_garmin[integers].astype('Int64')
             dataframes.append(df_garmin)
             log.success(f"Loaded {len(df_garmin)} Garmin records")
         else:
@@ -53,7 +67,7 @@ def create_fitness_topic_file():
         # Load Polar data (optional - legacy data)
         if os.path.exists(polar_file):
             log.progress(f"Reading Polar data from {polar_file}...")
-            df_polar = pd.read_csv(polar_file, sep='|', encoding='utf-8')
+            df_polar = convert_polar_units(pd.read_csv(polar_file, sep='|', encoding='utf-8'))
             dataframes.append(df_polar)
             log.success(f"Loaded {len(df_polar)} Polar records")
 

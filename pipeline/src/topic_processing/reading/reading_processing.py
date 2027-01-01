@@ -1031,6 +1031,17 @@ def upload_books_results():
     return success
 
 
+READING_DATES_PATH = 'files/work_files/gr_work_files/reading_dates.json'
+
+
+def search_books(dates_data, search_term):
+    """Books whose title contains the search term, with their current cover."""
+    term = search_term.lower()
+    return [{'book_id': book_id, 'title': str(book.get('title') or ''), 'cover_url': book.get('cover_url', '')}
+            for book_id, book in dates_data.items()
+            if term in str(book.get('title') or '').lower()]
+
+
 def update_cover_url():
     """
     Update book cover URLs in the reading_dates.json source file.
@@ -1041,7 +1052,7 @@ def update_cover_url():
     log.info("="*50)
 
     # Load the reading_dates.json file (source of truth)
-    json_path = 'files/work_files/gr_work_files/reading_dates.json'
+    json_path = READING_DATES_PATH
     try:
         with open(json_path, 'r') as f:
             dates_data = json.load(f)
@@ -1054,18 +1065,6 @@ def update_cover_url():
         log.error(f"Error loading JSON file: {e}")
         return False
 
-    # Convert JSON to list for searching
-    books_list = []
-    for book_id, book_info in dates_data.items():
-        title = book_info.get('title', '')
-        # Ensure title is a string (handle cases where it might be int or other types)
-        title = str(title) if title else ''
-        books_list.append({
-            'book_id': book_id,
-            'title': title,
-            'cover_url': book_info.get('cover_url', '')
-        })
-
     updated_books = []
 
     # Loop to allow multiple cover updates
@@ -1075,8 +1074,7 @@ def update_cover_url():
         if not search_term or search_term.lower() == 'quit':
             break
 
-        # Find matching books (case-insensitive)
-        matches = [b for b in books_list if b['title'] and search_term.lower() in b['title'].lower()]
+        matches = search_books(dates_data, search_term)
 
         if not matches:
             log.error(f"No books found containing '{search_term}'")

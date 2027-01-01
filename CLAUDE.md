@@ -17,7 +17,9 @@ LifeLog Project - Personal data aggregation and visualization system processing 
 ```bash
 # Python Pipeline
 pyenv activate lifelog_pipeline  # activate environment first (Python 3.11)
-cd pipeline && python src/process_exports.py  # Interactive CLI
+cd pipeline && ./run_lifelog.command      # Control panel in the browser
+cd pipeline && python src/process_exports.py  # Same actions in the terminal
+cd pipeline && python -m pytest tests
 
 # React Website
 cd website && npm install
@@ -31,11 +33,11 @@ npm run build      # Production build
 **Data Flow:** Downloads → `files/exports/` → Process → `files/processed_files/` → Google Drive → React frontend
 
 **Python Pipeline:**
-- Entry: `src/process_exports.py` (interactive CLI)
+- Entry: `src/app/server.py` (control panel) and `src/process_exports.py` (CLI), both on `src/orchestration/`
 - Structure: Themed directories (`books/`, `music/`, `health/`)
 - Utils: `drive_operations.py`, `file_operations.py`, `utils_functions.py`
 - Auth: OAuth2 via `credentials/`
-- File mappings: `dict_upload` in `process_exports.py`
+- Sources and topics: `src/orchestration/registry.py`
 
 **React Frontend:**
 - Stack: React + Vite, Express proxy, Recharts
