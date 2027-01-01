@@ -59,7 +59,8 @@ if (process.env.GOOGLE_SERVICE_ACCOUNT_KEY_BASE64) {
 // HTTP Basic Auth with role-based access
 // AUTH_USER/AUTH_PASS = full access
 // GUEST_USER/GUEST_PASS = limited access (reading, movies, podcasts, shows only)
-const users = {};
+// No prototype: otherwise a username like 'constructor' finds a built-in function
+const users = Object.create(null);
 if (process.env.AUTH_USER && process.env.AUTH_PASS) {
     users[process.env.AUTH_USER] = { pass: process.env.AUTH_PASS, role: 'admin' };
 }
@@ -69,6 +70,11 @@ if (process.env.GUEST_USER && process.env.GUEST_PASS) {
 
 // Pages allowed for guest users
 const GUEST_ALLOWED_PAGES = ['/', '/reading', '/movies', '/podcasts', '/shows'];
+
+// Files behind those pages: the only ones guests can download
+const GUEST_ALLOWED_FILES = new Set([
+    'READING', 'READING_BOOKS', 'READING_SESSIONS', 'MOVIES', 'TRAKT', 'PODCASTS', 'SHOWS', 'TRACKING',
+].map(name => process.env[`VITE_${name}_FILE_ID`]).filter(Boolean));
 
 if (process.env.NODE_ENV === 'production' && Object.keys(users).length > 0) {
     app.use((req, res, next) => {
@@ -81,10 +87,12 @@ if (process.env.NODE_ENV === 'production' && Object.keys(users).length > 0) {
 
         const base64Credentials = authHeader.split(' ')[1];
         const credentials = Buffer.from(base64Credentials, 'base64').toString('utf8');
-        const [username, password] = credentials.split(':');
+        const separator = credentials.indexOf(':');
+        const username = credentials.slice(0, Math.max(separator, 0));
+        const password = credentials.slice(separator + 1);
 
         const user = users[username];
-        if (user && user.pass === password) {
+        if (separator > 0 && user && user.pass === password) {
             req.userRole = user.role;
             return next();
         }
@@ -209,6 +217,10 @@ app.get('/api/google-drive/:fileId', async (req, res) => {
 
     if (!DRIVE_FILE_ID_RE.test(fileId)) {
         return res.status(400).send('Invalid file id');
+    }
+
+    if (req.userRole === 'guest' && !GUEST_ALLOWED_FILES.has(fileId)) {
+        return res.status(403).send('Access denied - this data is not available for guest accounts');
     }
 
     const cachePath = driveCachePath(fileId);
