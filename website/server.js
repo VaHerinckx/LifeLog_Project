@@ -24,6 +24,11 @@ app.use(compression());
 // the full corpus is ~90MB and the Render instance is small.
 const DRIVE_CACHE_DIR = path.join(os.tmpdir(), 'lifelog-drive-cache');
 const DRIVE_CACHE_TTL_MS = Number(process.env.DRIVE_CACHE_TTL_MS) || 15 * 60 * 1000;
+// The tracking file tells the mobile app which topics were updated, so it must
+// be near-live; it is only a few KB.
+const TRACKING_CACHE_TTL_MS = 60 * 1000;
+const driveCacheTtl = (fileId) =>
+    fileId === process.env.VITE_TRACKING_FILE_ID ? TRACKING_CACHE_TTL_MS : DRIVE_CACHE_TTL_MS;
 fs.mkdirSync(DRIVE_CACHE_DIR, { recursive: true });
 
 // Drive file IDs are URL-safe base64-ish; anything else is rejected before
@@ -219,7 +224,7 @@ app.get('/api/google-drive/:fileId', async (req, res) => {
         });
 
     const cacheStat = await fs.promises.stat(cachePath).catch(() => null);
-    if (cacheStat && Date.now() - cacheStat.mtimeMs < DRIVE_CACHE_TTL_MS) {
+    if (cacheStat && Date.now() - cacheStat.mtimeMs < driveCacheTtl(fileId)) {
         return sendCached();
     }
 

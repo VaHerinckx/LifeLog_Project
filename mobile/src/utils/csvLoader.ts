@@ -27,10 +27,12 @@ export interface CsvLoadResult<T> {
 export interface CsvCacheMeta {
   etag?: string;
   fetchedAt: number;
+  /** When the backend pulled this copy from Drive (its Last-Modified header). */
+  sourceAt?: number;
 }
 
 export type CsvFetchResult =
-  | { status: 'ok'; text: string; etag?: string }
+  | { status: 'ok'; text: string; etag?: string; sourceAt: number }
   | { status: 'not-modified' };
 
 const CACHE_DIR = `${FileSystem.cacheDirectory}csv-cache/`;
@@ -59,11 +61,16 @@ export async function readCsvCache(
   }
 }
 
-export async function writeCsvCache(fileId: string, text: string, etag?: string): Promise<void> {
+export async function writeCsvCache(
+  fileId: string,
+  text: string,
+  etag: string | undefined,
+  sourceAt: number,
+): Promise<void> {
   try {
     await ensureCacheDir();
     await FileSystem.writeAsStringAsync(cacheFileUri(fileId), text);
-    const meta: CsvCacheMeta = { etag, fetchedAt: Date.now() };
+    const meta: CsvCacheMeta = { etag, fetchedAt: Date.now(), sourceAt };
     await FileSystem.writeAsStringAsync(cacheMetaUri(fileId), JSON.stringify(meta));
   } catch {
     // Cache writes are best-effort; the data is already in memory.
@@ -121,7 +128,13 @@ export async function fetchCsvText(fileId: string, etag?: string): Promise<CsvFe
   }
 
   const responseEtag = (response.headers?.etag as string | undefined) ?? undefined;
-  return { status: 'ok', text: response.data, etag: responseEtag };
+  const lastModified = Date.parse(String(response.headers?.['last-modified'] ?? ''));
+  return {
+    status: 'ok',
+    text: response.data,
+    etag: responseEtag,
+    sourceAt: Number.isNaN(lastModified) ? Date.now() : lastModified,
+  };
 }
 
 /** Download + parse in one go, bypassing the cache. */

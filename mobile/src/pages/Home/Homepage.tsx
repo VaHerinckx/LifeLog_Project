@@ -34,7 +34,7 @@ const Homepage: React.FC = () => {
   // and goes stale once the app stays open past midnight.
   const todayLabel = TODAY_FORMATTER.format(new Date());
   const navigation = useNavigation<NavProp>();
-  const { datasets, fetchData } = useData();
+  const { datasets, fetchData, refresh } = useData();
   const trackingState = datasets.tracking;
 
   useEffect(() => {
@@ -52,7 +52,7 @@ const Homepage: React.FC = () => {
   }, [trackingState?.data]);
 
   return (
-    <PageWrapper>
+    <PageWrapper onRefresh={refresh}>
       <PageHeader title="LifeLog" description={todayLabel} />
       <View style={styles.grid}>
         {LINKED_CATEGORIES.map((cat) => (

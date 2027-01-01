@@ -1,5 +1,5 @@
-import React from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import React, { useState } from 'react';
+import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors, navHeight, spacing } from '../../theme/theme';
@@ -10,10 +10,22 @@ interface PageWrapperProps {
   // Docked at the bottom of the screen, clear of the home-indicator safe
   // area — used for each page's own content/stats/charts section tabs.
   bottomBar?: React.ReactNode;
+  // Enables pull-to-refresh (scrolling pages only).
+  onRefresh?: () => Promise<void>;
 }
 
-const PageWrapper: React.FC<PageWrapperProps> = ({ children, scroll = true, bottomBar }) => {
+const PageWrapper: React.FC<PageWrapperProps> = ({ children, scroll = true, bottomBar, onRefresh }) => {
   const insets = useSafeAreaInsets();
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh?.();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     // No 'top' edge: every screen using this wrapper already sits under a
@@ -21,7 +33,14 @@ const PageWrapper: React.FC<PageWrapperProps> = ({ children, scroll = true, bott
     // it here too doubles the gap between the header and page content.
     <SafeAreaView style={styles.safe} edges={[]}>
       {scroll ? (
-        <ScrollView contentContainerStyle={styles.scrollContent}>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          refreshControl={
+            onRefresh && (
+              <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.white} />
+            )
+          }
+        >
           <View style={styles.inner}>{children}</View>
         </ScrollView>
       ) : (

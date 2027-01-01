@@ -1,6 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState } from 'react';
-import { InteractionManager } from 'react-native';
+import { AppState, InteractionManager } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -15,16 +15,32 @@ const PREFETCH_KEYS: DataKey[] = ['reading_books', 'finances', 'movies'];
 
 /** Uses the 2s splash hold to start loading data instead of idling. */
 const PrefetchOnLaunch: React.FC = () => {
-  const { fetchData } = useData();
+  const { fetchData, refresh } = useData();
 
   useEffect(() => {
     // Homepage data first — it's the screen behind the splash.
-    fetchData('tracking');
+    refresh();
     const task = InteractionManager.runAfterInteractions(() => {
       PREFETCH_KEYS.forEach((key) => fetchData(key));
     });
     return () => task.cancel();
-  }, [fetchData]);
+  }, [fetchData, refresh]);
+
+  // Returning to the app: pick up whatever the pipeline uploaded meanwhile.
+  // Only after a real 'background' — iOS also reports 'inactive' → 'active'
+  // when the notification or control centre is pulled down.
+  useEffect(() => {
+    let wasInBackground = false;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        wasInBackground = true;
+      } else if (state === 'active' && wasInBackground) {
+        wasInBackground = false;
+        refresh();
+      }
+    });
+    return () => subscription.remove();
+  }, [refresh]);
 
   return null;
 };
