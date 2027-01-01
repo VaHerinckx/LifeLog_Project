@@ -1,0 +1,4 @@
+# Only for pipeline/notebooks: pip install -r requirements.txt -r requirements-notebooks.txt
+findspark==2.0.1
+jupyter==1.1.1
+pyspark==3.5.8
